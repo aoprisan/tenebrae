@@ -1,5 +1,7 @@
 import {
   ALERT_RADIUS,
+  ATTENTION_DECAY_TICKS,
+  ATTENTION_NEXT,
   BELL_COOLDOWN,
   BELL_HEARD,
   BELL_RADIUS,
@@ -10,14 +12,23 @@ import {
   BLADE_REACH,
   BLADE_RECOVER,
   BLADE_WINDUP,
+  DOOR_REACH,
   ENEMY_SPACING,
   ENGAGE_RANGE,
   FAITH_MAX,
   FLINCH_TICKS,
   KILL_HOST_FAITH,
+  PICKUP_REACH,
+  PICKUP_SALT,
+  PICKUP_WATER,
   RITE_COST,
   RITE_REWARD,
   RITE_TICKS,
+  SALT_REACH,
+  SHADE_RISE_MAX,
+  SHADE_RISE_MIN,
+  SHADES_MAX,
+  SIGHT_DRAIN_TICKS,
   STAGGER_HEALTH,
   STAGGER_TICKS,
   STRIDE,
@@ -26,8 +37,9 @@ import {
   WATER_FLIGHT,
   WATER_RADIUS,
   WATER_RANGE,
+  WATER_SPIRIT_DAMAGE,
 } from './constants.ts';
-import type { Level } from './level.ts';
+import { Tile, tileAt, type Level } from './level.ts';
 import { computeVisibility, rayClear } from './los.ts';
 import { findPath, isClear, reachable } from './path.ts';
 import { nextInt } from './prng.ts';
@@ -38,6 +50,7 @@ import {
   CULTIST_FLEE_TICKS,
   ENEMY_SPECS,
   isActive,
+  openDoor,
   type Command,
   type Enemy,
   type LoggedCommand,
@@ -120,8 +133,9 @@ function damageEnemy(state: SimState, e: Enemy, damage: number, events: SimEvent
     if (e.kind === 'possessed') addFaith(state, -KILL_HOST_FAITH);
   } else if (e.kind === 'possessed' && e.hp <= ENEMY_SPECS.possessed.hp * STAGGER_HEALTH) {
     stagger(e, STAGGER_TICKS, events);
-  } else if (e.kind === 'cultist') {
-    // A man feels the blade. The possessed do not: only the knees giving way stops them.
+  } else if (e.kind !== 'possessed' && e.mode !== 'stagger') {
+    // A man feels the blade, and a shade recoils from it. The possessed do not flinch:
+    // only the knees giving way stops them.
     e.mode = 'flinch';
     e.timer = FLINCH_TICKS;
   }
@@ -200,12 +214,93 @@ function applyCommand(state: SimState, level: Level, c: Command, events: SimEven
         if (!isActive(e)) continue;
         const d = distance(p.x, p.y, e.x, e.y);
         if (d <= BELL_HEARD) alert(state, e, events);
-        // The bell is for spirits. It finds the one riding a host; a man with a knife only hears it.
-        if (e.kind === 'possessed' && d <= BELL_RADIUS) stagger(e, BELL_STUN, events);
+        // The bell is for spirits: a shade, or the one riding a host. A man with a knife only hears it.
+        if (e.kind !== 'cultist' && d <= BELL_RADIUS) stagger(e, BELL_STUN, events);
       }
       break;
     }
+    case 'sight':
+      // Faith powers the sight: with none left it will not open.
+      if (!p.sight && p.faith <= 0) break;
+      p.sight = !p.sight;
+      p.sightTicks = 0;
+      events.push({ type: 'sight', on: p.sight });
+      break;
+    case 'salt': {
+      const i = c.y * level.width + c.x;
+      const open = Number.isInteger(c.x) && Number.isInteger(c.y) && tileAt(level, c.x, c.y) === Tile.Floor && level.solid[i] === 0;
+      if (!open || p.salt <= 0 || state.salt[i] !== 0 || distance(p.x, p.y, c.x + 0.5, c.y + 0.5) > SALT_REACH) break;
+      p.salt--;
+      state.salt[i] = 1;
+      state.spiritWorld.solid[i] = 1;
+      events.push({ type: 'salt', x: c.x, y: c.y });
+      break;
+    }
   }
+}
+
+/** A shade rises somewhere out in the dark, on a tile it can walk from. */
+function raiseShade(state: SimState, events: SimEvent[]): void {
+  const p = state.player;
+  const level = state.spiritWorld;
+  const near: number[] = [];
+  const far: number[] = [];
+  for (let i = 0; i < level.solid.length; i++) {
+    if (level.solid[i] !== 0 || level.tiles[i] !== Tile.Floor || (state.world.secret[i] !== 0 && !state.doors[(state.world.secret[i] ?? 1) - 1])) continue;
+    const d = distance(p.x, p.y, (i % level.width) + 0.5, Math.floor(i / level.width) + 0.5);
+    if (d >= SHADE_RISE_MIN && d <= SHADE_RISE_MAX) near.push(i);
+    else if (d >= 2.5) far.push(i);
+  }
+  const pool = near.length > 0 ? near : far;
+  if (pool.length === 0) return;
+  const at = pool[nextInt(state.rng, pool.length)] ?? 0;
+  const id = state.enemies.length;
+  const x = (at % level.width) + 0.5;
+  const y = Math.floor(at / level.width) + 0.5;
+  state.enemies.push({ id, kind: 'shade', x, y, fx: 0, fy: 1, path: [], walked: 0, hp: ENEMY_SPECS.shade.hp, mode: 'chase', timer: 0, repath: 0, fled: false });
+  events.push({ type: 'shadeRise', who: id, x, y });
+}
+
+/** Second sight: what it costs, what it draws, and what it opens. */
+function updateSight(state: SimState, events: SimEvent[]): void {
+  const p = state.player;
+  if (p.action === 'dead') return;
+  if (p.sight) {
+    if (++p.sightTicks >= SIGHT_DRAIN_TICKS) {
+      p.sightTicks = 0;
+      addFaith(state, -1);
+    }
+    if (p.faith <= 0) {
+      p.sight = false;
+      events.push({ type: 'sight', on: false });
+    }
+    // Looking is being looked at.
+    state.attention++;
+    if (state.attention >= state.nextShade) {
+      state.nextShade += ATTENTION_NEXT;
+      if (state.enemies.filter((e) => e.kind === 'shade' && isActive(e)).length < SHADES_MAX) raiseShade(state, events);
+    }
+    state.world.doors.forEach((door, d) => {
+      if (!state.doors[d] && distance(p.x, p.y, door.x + 0.5, door.y + 0.5) <= DOOR_REACH) {
+        openDoor(state, d);
+        events.push({ type: 'doorFound', door: d, x: door.x, y: door.y });
+      }
+    });
+  } else if (state.attention > 0 && state.tick % ATTENTION_DECAY_TICKS === 0) {
+    state.attention--;
+  }
+}
+
+function updatePickups(state: SimState, events: SimEvent[]): void {
+  const p = state.player;
+  if (p.action === 'dead') return;
+  state.world.pickups.forEach((item, i) => {
+    if (state.taken[i] || distance(p.x, p.y, item.x, item.y) > PICKUP_REACH) return;
+    state.taken[i] = true;
+    if (item.kind === 'water') p.water += PICKUP_WATER;
+    else p.salt += PICKUP_SALT;
+    events.push({ type: 'pickup', kind: item.kind, x: item.x, y: item.y });
+  });
 }
 
 function updatePlayer(state: SimState, level: Level, events: SimEvent[]): void {
@@ -286,8 +381,10 @@ function updateProjectiles(state: SimState, events: SimEvent[]): void {
     for (const e of state.enemies) {
       if (!isActive(e) || distance(q.x1, q.y1, e.x, e.y) > WATER_RADIUS) continue;
       alert(state, e, events);
-      // Holy water burns the thing inside the host and drops them; on a man it is only water.
+      // Holy water burns the thing inside the host and drops them. On a bare spirit it is
+      // ruin; on a man it is only water.
       if (e.kind === 'possessed') stagger(e, STAGGER_TICKS, events);
+      else if (e.kind === 'shade') damageEnemy(state, e, WATER_SPIRIT_DAMAGE, events);
       else if (e.mode !== 'flinch') {
         e.mode = 'flinch';
         e.timer = FLINCH_TICKS;
@@ -345,7 +442,8 @@ function updateEnemy(state: SimState, level: Level, e: Enemy, events: SimEvent[]
         events.push({ type: 'swing', who: e.id, x: e.x, y: e.y, fx: e.fx, fy: e.fy });
       } else {
         if (--e.repath <= 0 || e.path.length === 0) {
-          e.path = findPath(level, e.x, e.y, p.x, p.y);
+          // A spirit cannot cross salt: it takes the level with salted tiles walled off.
+          e.path = findPath(e.kind === 'shade' ? state.spiritWorld : level, e.x, e.y, p.x, p.y);
           e.repath = 10;
         }
         step(spec.speed);
@@ -371,8 +469,8 @@ function updateEnemy(state: SimState, level: Level, e: Enemy, events: SimEvent[]
       // The rite holds the host down for as long as it lasts.
       if (p.action === 'rite' && p.riteTarget === e.id) break;
       if (--e.timer <= 0) {
-        // Left alone, the thing inside gathers itself.
-        e.hp = Math.max(e.hp, Math.ceil(spec.hp / 2));
+        // Left alone, the thing inside a host gathers itself.
+        if (e.kind === 'possessed') e.hp = Math.max(e.hp, Math.ceil(spec.hp / 2));
         e.mode = 'chase';
         e.repath = 0;
       }
@@ -394,7 +492,8 @@ function separate(state: SimState, level: Level): void {
     for (let j = i + 1; j < list.length; j++) {
       const a = list[i];
       const b = list[j];
-      if (!a || !b || !isActive(a) || !isActive(b)) continue;
+      // Shades have no bodies to keep apart.
+      if (!a || !b || !isActive(a) || !isActive(b) || a.kind === 'shade' || b.kind === 'shade') continue;
       const d = distance(a.x, a.y, b.x, b.y);
       if (d >= ENEMY_SPACING) continue;
       const ux = d > 1e-9 ? (b.x - a.x) / d : 1;
@@ -412,20 +511,35 @@ function separate(state: SimState, level: Level): void {
   }
 }
 
-/** Advance one tick. Mutates `state`; returns what happened for render and audio to read. */
+/**
+ * Advance one tick. Mutates `state`; returns what happened for render and audio to read.
+ * `level` is the level the state was created from; the rules run on `state.world`, which
+ * is that level with any opened doors.
+ */
 export function step(state: SimState, level: Level, commands: readonly Command[]): SimEvent[] {
+  if (level.name !== state.world.name) throw new Error(`state belongs to ${state.world.name}, not ${level.name}`);
+  const world = state.world;
   const events: SimEvent[] = [];
   if (state.player.bell > 0) state.player.bell--;
-  if (state.player.action !== 'dead') for (const c of commands) applyCommand(state, level, c, events);
-  updatePlayer(state, level, events);
+  if (state.player.action !== 'dead') for (const c of commands) applyCommand(state, world, c, events);
+  updatePlayer(state, world, events);
+  updateSight(state, events);
+  updatePickups(state, events);
   updateProjectiles(state, events);
-  for (const e of state.enemies) updateEnemy(state, level, e, events);
-  separate(state, level);
-  if (state.outcome === 'none' && state.enemies.length > 0 && !state.enemies.some(isActive)) {
+  // Shades can rise during the loop; they first act on the next tick.
+  const acting = state.enemies.length;
+  for (let i = 0; i < acting; i++) {
+    const e = state.enemies[i];
+    if (e) updateEnemy(state, world, e, events);
+  }
+  separate(state, world);
+  // The room is cleared when everyone who was in it is dealt with. Shades come and go.
+  const residents = state.enemies.filter((e) => e.kind !== 'shade');
+  if (state.outcome === 'none' && residents.length > 0 && !residents.some(isActive)) {
     state.outcome = 'cleared';
     events.push({ type: 'cleared' });
   }
-  computeVisibility(level, state.player.x, state.player.y, state.visible);
+  computeVisibility(world, state.player.x, state.player.y, state.visible);
   state.tick++;
   return events;
 }

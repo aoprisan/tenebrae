@@ -5,15 +5,21 @@ import { parseLevel, type Level } from '../sim/level.ts';
  * north wall between two candles; burial niches line both back walls; a tomb chest sits
  * mid-floor. The south and east walls face away from the camera and are cut away.
  * A cultist keeps the altar; two possessed stand in the dark at the far end.
+ *
+ * Left of the altar the north wall is false. Marks on the floor, seen only with second
+ * sight, lead to a door that opens only to someone who can see it. Behind it is a small
+ * reliquary with holy water and salt.
  */
 const CRYPT = [
   '################',
-  '###nn#######nn##',
-  '##....cAAAc....#',
+  '####w.s#########',
+  '####...#########',
+  '##nn#D######nn##',
+  '##...*cAAAc....#',
   '##......k......#',
-  '#n..P.......P..#',
+  '#n..P*......P..#',
   '#n.............#',
-  '##.............#',
+  '##...*.........#',
   'SS@.P..TT...P..#',
   '##.............#',
   '#n...........p.#',

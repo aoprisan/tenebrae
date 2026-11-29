@@ -6,11 +6,15 @@ export type Rgb = readonly [number, number, number];
 export type Vec3 = readonly [number, number, number];
 export type Vec2 = readonly [number, number];
 
-/** How a face is surfaced. `glow` faces ignore lighting and show `tint` wherever they are in sight. */
+/**
+ * How a face is surfaced. `glow` faces ignore lighting and show `tint` wherever they are in
+ * line of sight. `astral` faces glow too, but exist only while second sight is open.
+ */
 export interface Style {
   texture: TextureKind;
   tint: Rgb;
   glow?: boolean;
+  astral?: boolean;
 }
 
 /** One generated texture spans this many metres. */
@@ -63,7 +67,7 @@ export class MeshBuilder {
     else this.uvs.push(p[0] / TEXTURE_METRES, p[1] / TEXTURE_METRES);
     this.layers.push(textureLayer(style.texture));
     this.tints.push(style.tint[0] * shade, style.tint[1] * shade, style.tint[2] * shade);
-    this.glows.push(style.glow ? 1 : 0);
+    this.glows.push(style.astral ? 2 : style.glow ? 1 : 0);
   }
 
   /** Triangle, counter-clockwise seen from outside. */
@@ -119,6 +123,19 @@ export class MeshBuilder {
       this.quad(at(bottom, i + 1, y0), at(bottom, i, y0), at(upper, i, y1), at(upper, i + 1, y1), style);
     }
     if (top) for (let i = 1; i < n - 1; i++) this.tri(at(upper, 0, y1), at(upper, i + 1, y1), at(upper, i, y1), top);
+  }
+
+  /** A flat bar from (x0, z0) to (x1, z1) at height y, `width` wide, visible from both sides. */
+  strip(x0: number, z0: number, x1: number, z1: number, y: number, width: number, style: Style): void {
+    const len = Math.hypot(x1 - x0, z1 - z0) || 1;
+    const px = (-(z1 - z0) / len) * (width / 2);
+    const pz = ((x1 - x0) / len) * (width / 2);
+    const a: Vec3 = [x0 + px, y, z0 + pz];
+    const b: Vec3 = [x1 + px, y, z1 + pz];
+    const c: Vec3 = [x1 - px, y, z1 - pz];
+    const d: Vec3 = [x0 - px, y, z0 - pz];
+    this.quad(a, b, c, d, style);
+    this.quad(d, c, b, a, style);
   }
 
   build(): BufferGeometry {

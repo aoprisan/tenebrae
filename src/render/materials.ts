@@ -17,7 +17,7 @@ import {
   type Texture,
 } from 'three';
 import { generateTexture, TEXTURE_KINDS, TEXTURE_SIZE } from '../gen/textures.ts';
-import { buildDitherLut, LUT_SIZE, MORTAL_ROWS } from './lut.ts';
+import { ASTRAL_ROWS, buildDitherLut, buildLumaLut, LUT_SIZE, MORTAL_ROWS } from './lut.ts';
 import { rgb, type PaletteName } from './palette.ts';
 
 export const MAX_LIGHTS = 4;
@@ -88,6 +88,8 @@ uniform vec3 uLightColor;
 uniform float uLightRadius;
 uniform vec3 uFlashColor;
 uniform float uFlash;       // 0..1, set per mesh: a struck body blanches for a moment
+uniform float uAura;        // 0..1, set per mesh: what second sight shows riding a host
+uniform float uAstral;      // 0..1, second sight opening
 varying vec3 vWorld;
 varying vec3 vNormal;
 varying vec2 vUv;
@@ -104,6 +106,8 @@ float reach(vec3 p, float radius, vec3 n) {
 }
 
 void main() {
+  // Astral geometry exists only while second sight is open.
+  if (vGlow > 1.5 && uAstral < 0.5) discard;
   vec3 n = normalize(vNormal);
   // Vertical faces take the sight of the open tile they look onto.
   float sight = texture(uSight, (vWorld.xz + n.xz * 0.5) / uGrid).r;
@@ -113,7 +117,9 @@ void main() {
   for (int i = 0; i < ${MAX_LIGHTS}; i++) {
     light += uLightColor * uLights[i].w * reach(uLights[i].xyz, uLightRadius, n);
   }
-  vec3 col = mix(albedo * light, vTint, vGlow);
+  vec3 col = mix(albedo * light, vTint, min(vGlow, 1.0));
+  // The possessed show in second sight whether or not the lantern reaches them.
+  col = mix(col, vec3(0.62, 0.6, 0.8), uAura * uAstral * 0.85);
   col = mix(col, uFlashColor, uFlash) * sight;
   gl_FragColor = vec4(col, 1.0);
 }`;
@@ -129,6 +135,8 @@ export interface WorldUniforms {
   uLightRadius: { value: number };
   uFlashColor: { value: Vector3 };
   uFlash: { value: number };
+  uAura: { value: number };
+  uAstral: { value: number };
 }
 
 export function createWorldMaterial(atlas: Texture, sight: Texture, gridW: number, gridH: number): ShaderMaterial & { uniforms: WorldUniforms } {
@@ -143,6 +151,8 @@ export function createWorldMaterial(atlas: Texture, sight: Texture, gridW: numbe
     uLightRadius: { value: 3.2 },
     uFlashColor: { value: paletteVec('bone') },
     uFlash: { value: 0 },
+    uAura: { value: 0 },
+    uAstral: { value: 0 },
   };
   // The spread is a shallow copy: the material shares these uniform objects, so writes through `uniforms` reach it.
   const material = new ShaderMaterial({ vertexShader: WORLD_VERT, fragmentShader: WORLD_FRAG, uniforms: { ...uniforms } });
@@ -166,10 +176,16 @@ void main() {
 
 // One fullscreen pass (PLAN.md section 5): grain, 4x4 Bayer dither, palette lookup, vignette.
 // The vignette is itself dithered to coal, so only palette colours leave this shader.
+// Second sight swaps the lookup to the astral rows, pixel by pixel as it opens, and bends
+// the image with a slow distortion.
 const POST_FRAG = /* glsl */ `
 uniform sampler2D tScene;
 uniform sampler2D tLutA;
 uniform sampler2D tLutB;
+uniform sampler2D tAstralA;
+uniform sampler2D tAstralB;
+uniform float uAstral;
+uniform float uTime;
 uniform vec3 uCoal;
 uniform float uFrame;
 uniform float uGrain;
@@ -189,7 +205,8 @@ float bayer(vec2 p) {
 }
 
 void main() {
-  vec3 c = texture2D(tScene, vUv).rgb;
+  vec2 bend = vec2(sin(vUv.y * 17.0 + uTime * 0.7), cos(vUv.x * 13.0 + uTime * 0.9)) * 0.007 * uAstral;
+  vec3 c = texture2D(tScene, vUv + bend).rgb;
   if (uRaw) {
     gl_FragColor = vec4(c, 1.0);
     return;
@@ -202,8 +219,10 @@ void main() {
   const float N = ${LUT_SIZE}.0;
   vec3 cell = floor(c * (N - 1.0) + 0.5);
   vec2 uv = vec2((cell.b * N + cell.r + 0.5) / (N * N), (cell.g + 0.5) / N);
-  vec4 first = texture2D(tLutA, uv);
-  vec3 second = texture2D(tLutB, uv).rgb;
+  // As the sight opens, more and more pixels take the astral rows.
+  bool astral = uAstral > hash(px * 0.37 + 3.1);
+  vec4 first = astral ? texture2D(tAstralA, uv) : texture2D(tLutA, uv);
+  vec3 second = astral ? texture2D(tAstralB, uv).rgb : texture2D(tLutB, uv).rgb;
   vec3 col = first.a > bayer(px) ? second : first.rgb;
 
   float edge = smoothstep(0.8, 1.45, length((vUv - 0.5) * 2.0));
@@ -215,6 +234,10 @@ export interface PostUniforms {
   tScene: { value: Texture | null };
   tLutA: { value: Texture };
   tLutB: { value: Texture };
+  tAstralA: { value: Texture };
+  tAstralB: { value: Texture };
+  uAstral: { value: number };
+  uTime: { value: number };
   uCoal: { value: Vector3 };
   uFrame: { value: number };
   uGrain: { value: number };
@@ -223,10 +246,15 @@ export interface PostUniforms {
 
 export function createPostMaterial(raw: boolean): ShaderMaterial & { uniforms: PostUniforms } {
   const lut = buildDitherLut(MORTAL_ROWS);
+  const astral = buildLumaLut(ASTRAL_ROWS);
   const uniforms: PostUniforms = {
     tScene: { value: null },
     tLutA: { value: lutTexture(lut.a) },
     tLutB: { value: lutTexture(lut.b) },
+    tAstralA: { value: lutTexture(astral.a) },
+    tAstralB: { value: lutTexture(astral.b) },
+    uAstral: { value: 0 },
+    uTime: { value: 0 },
     uCoal: { value: paletteVec('coal') },
     uFrame: { value: 0 },
     uGrain: { value: 0.07 },

@@ -45,19 +45,19 @@ describe('line of sight', () => {
   it('is symmetric between open tile centres in the crypt', () => {
     const crypt = cryptLevel();
     for (const [ax, ay, bx, by] of [
-      [2.5, 7.5, 13.5, 7.5],
-      [2.5, 7.5, 8.5, 3.5],
-      [3.5, 4.5, 5.5, 4.5],
-      [3.5, 10.5, 13.5, 2.5],
+      [2.5, 9.5, 13.5, 9.5],
+      [2.5, 9.5, 8.5, 5.5],
+      [3.5, 6.5, 5.5, 6.5],
+      [3.5, 12.5, 13.5, 4.5],
     ] as const) {
       expect(rayClear(crypt, ax, ay, bx, by)).toBe(rayClear(crypt, bx, by, ax, ay));
     }
   });
 
   it('from the foot of the crypt stair the first pillar hides the tomb', () => {
-    const sees = sight(cryptLevel(), 2.5, 7.5);
-    expect(sees(4, 7)).toBe(true);
-    expect(sees(7, 7)).toBe(false);
-    expect(sees(7, 2)).toBe(true);
+    const sees = sight(cryptLevel(), 2.5, 9.5);
+    expect(sees(4, 9)).toBe(true);
+    expect(sees(7, 9)).toBe(false);
+    expect(sees(7, 4)).toBe(true);
   });
 });

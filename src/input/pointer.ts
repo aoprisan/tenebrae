@@ -3,7 +3,8 @@ import type { Command } from '../sim/state.ts';
 /**
  * Tap or click to act; hold and drag to keep steering. Touch, mouse and pen all arrive as
  * pointer events. `resolve` turns a client pixel into the command a tap there means:
- * walk to the floor, engage an enemy, or throw what is in hand.
+ * walk to the floor, engage an enemy, throw what is in hand, or pour salt. It returns
+ * null when the tap means nothing new (salt on a tile already salted).
  */
 export function attachPointer(
   canvas: HTMLCanvasElement,
@@ -17,8 +18,8 @@ export function attachPointer(
     onGesture();
     const command = resolve(e.clientX, e.clientY, false);
     if (command) emit(command);
-    // Only a walk follows the finger; a strike or a throw is one deliberate tap.
-    steering = command?.type === 'walkTo' ? e.pointerId : null;
+    // A walk follows the finger, and so does salt being poured; a strike or a throw is one deliberate tap.
+    steering = command === null || command.type === 'walkTo' || command.type === 'salt' ? e.pointerId : null;
     if (steering !== null) canvas.setPointerCapture(e.pointerId);
     e.preventDefault();
   });
