@@ -4,13 +4,14 @@ import type { SimEvent } from '../sim/state.ts';
 export interface AudioEngine {
   /** Call from a user gesture; browsers keep audio suspended until then. */
   start(): void;
-  /** Voice the events of one sim tick. Reads only. */
-  handle(events: readonly SimEvent[]): void;
+  /** Voice the events of one sim tick, heard from the listener's position. Reads only. */
+  handle(events: readonly SimEvent[], listener: { x: number; y: number }): void;
 }
 
 /**
  * Everything is synthesised (PLAN.md section 6): a low drone, tape hiss, distant traffic,
- * and footsteps on stone into a short stone-room echo. Noise comes from the seeded PRNG.
+ * footsteps on stone, and the sounds of a fight, all into a short stone-room echo.
+ * Noise comes from the seeded PRNG.
  */
 export function createAudio(seed: number): AudioEngine {
   let ctx: AudioContext | null = null;
@@ -110,8 +111,137 @@ export function createAudio(seed: number): AudioEngine {
     lfo(0.031, 0.18, traffic.gain);
   }
 
-  function footstep(ac: AudioContext, variant: number): void {
+  /** A burst of filtered noise: scuffs, whooshes, splashes. */
+  function burst(ac: AudioContext, type: BiquadFilterType, from: number, to: number, seconds: number, level: number, q = 1.2): void {
     if (!noise || !room) return;
+    const t = ac.currentTime;
+    const src = ac.createBufferSource();
+    src.buffer = noise;
+    const filter = ac.createBiquadFilter();
+    filter.type = type;
+    filter.Q.value = q;
+    filter.frequency.setValueAtTime(from, t);
+    filter.frequency.exponentialRampToValueAtTime(to, t + seconds);
+    const g = ac.createGain();
+    g.gain.setValueAtTime(level, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + seconds);
+    src.connect(filter).connect(g).connect(room);
+    src.start(t, (from % 17) / 10, seconds + 0.05);
+  }
+
+  /** A pitched voice that glides from one frequency to another and dies away. */
+  function tone(ac: AudioContext, type: OscillatorType, from: number, to: number, seconds: number, level: number, delay = 0): void {
+    if (!room) return;
+    const t = ac.currentTime + delay;
+    const osc = ac.createOscillator();
+    osc.type = type;
+    osc.frequency.setValueAtTime(from, t);
+    osc.frequency.exponentialRampToValueAtTime(to, t + seconds);
+    const g = ac.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(level, t + Math.min(0.02, seconds / 4));
+    g.gain.exponentialRampToValueAtTime(0.001, t + seconds);
+    osc.connect(g).connect(room);
+    osc.start(t);
+    osc.stop(t + seconds + 0.05);
+  }
+
+  /** FM bell (PLAN.md section 6): an inharmonic modulator whose depth decays faster than the note. */
+  function bell(ac: AudioContext): void {
+    if (!room) return;
+    const t = ac.currentTime;
+    for (const [hz, level] of [
+      [523, 0.5],
+      [1046 * 1.003, 0.2],
+    ] as const) {
+      const carrier = ac.createOscillator();
+      carrier.frequency.value = hz;
+      const mod = ac.createOscillator();
+      mod.frequency.value = hz * 1.41;
+      const depth = ac.createGain();
+      depth.gain.setValueAtTime(hz * 2.2, t);
+      depth.gain.exponentialRampToValueAtTime(1, t + 1.6);
+      mod.connect(depth).connect(carrier.frequency);
+      const g = ac.createGain();
+      g.gain.setValueAtTime(level, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 3);
+      carrier.connect(g).connect(room);
+      carrier.start(t);
+      mod.start(t);
+      carrier.stop(t + 3.1);
+      mod.stop(t + 3.1);
+    }
+  }
+
+  function voice(ac: AudioContext, e: SimEvent, near: number): void {
+    switch (e.type) {
+      case 'footstep':
+        footstep(ac, e.variant, e.who === -1 ? 1 : 0.7 * near);
+        break;
+      case 'swing':
+        if (e.who === -1) burst(ac, 'bandpass', 2400, 500, 0.14, 0.35, 2);
+        else burst(ac, 'bandpass', 500, 1500, 0.2, 0.25 * near, 2);
+        break;
+      case 'hit':
+        if (e.who === -1) {
+          // A blow taken: a heavy body sound and a sour interval over it.
+          tone(ac, 'sine', 120, 40, 0.25, 0.8);
+          tone(ac, 'sawtooth', 311, 290, 0.3, 0.12);
+          tone(ac, 'sawtooth', 330, 300, 0.3, 0.12);
+        } else {
+          tone(ac, 'sine', 180, 70, 0.12, 0.5);
+          burst(ac, 'bandpass', 1800, 900, 0.07, 0.4);
+        }
+        break;
+      case 'alert':
+        // Something in the dark draws breath.
+        burst(ac, 'bandpass', 300, 900, 0.7, 0.22 * near, 6);
+        tone(ac, 'sawtooth', 70, 110, 0.7, 0.1 * near);
+        break;
+      case 'stagger':
+        tone(ac, 'sawtooth', 160, 60, 0.6, 0.16);
+        tone(ac, 'sawtooth', 167, 58, 0.6, 0.16);
+        break;
+      case 'death':
+        tone(ac, 'sine', 90, 35, 0.5, 0.7);
+        burst(ac, 'lowpass', 600, 120, 0.4, 0.4);
+        break;
+      case 'riteStart':
+        // The office, murmured: a low open fifth held for as long as the rite runs.
+        tone(ac, 'triangle', 110, 110, 2, 0.16);
+        tone(ac, 'triangle', 165, 165, 2, 0.1);
+        break;
+      case 'freed':
+        // The only consonance in the game.
+        tone(ac, 'sine', 220, 220, 2.4, 0.2);
+        tone(ac, 'sine', 277.2, 277.2, 2.4, 0.14, 0.12);
+        tone(ac, 'sine', 330, 330, 2.6, 0.14, 0.24);
+        break;
+      case 'riteBroken':
+      case 'riteFail':
+        tone(ac, 'square', 98, 92, 0.18, 0.12);
+        break;
+      case 'throw':
+        burst(ac, 'bandpass', 900, 2600, 0.2, 0.2, 3);
+        break;
+      case 'splash':
+        burst(ac, 'highpass', 2500, 6000, 0.35, 0.4);
+        tone(ac, 'sine', 900, 300, 0.08, 0.2);
+        break;
+      case 'bell':
+        bell(ac);
+        break;
+      case 'playerDied':
+        tone(ac, 'sine', 55, 24, 3, 0.9);
+        burst(ac, 'lowpass', 400, 60, 2.5, 0.5);
+        break;
+      case 'cleared':
+        break;
+    }
+  }
+
+  function footstep(ac: AudioContext, variant: number, level: number): void {
+    if (!noise || !room || level <= 0.01) return;
     const t = ac.currentTime;
     // Scuff: a short band of noise. The variant shifts its colour so steps do not repeat.
     const src = ac.createBufferSource();
@@ -121,7 +251,7 @@ export function createAudio(seed: number): AudioEngine {
     band.frequency.value = 700 + variant * 160;
     band.Q.value = 1.2;
     const scuff = ac.createGain();
-    scuff.gain.setValueAtTime(0.5, t);
+    scuff.gain.setValueAtTime(0.5 * level, t);
     scuff.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
     src.connect(band).connect(scuff).connect(room);
     src.start(t, variant * 0.37, 0.12);
@@ -130,7 +260,7 @@ export function createAudio(seed: number): AudioEngine {
     heel.frequency.setValueAtTime(95 + variant * 6, t);
     heel.frequency.exponentialRampToValueAtTime(48, t + 0.07);
     const thump = ac.createGain();
-    thump.gain.setValueAtTime(0.4, t);
+    thump.gain.setValueAtTime(0.4 * level, t);
     thump.gain.exponentialRampToValueAtTime(0.001, t + 0.1);
     heel.connect(thump).connect(room);
     heel.start(t);
@@ -150,9 +280,13 @@ export function createAudio(seed: number): AudioEngine {
       }
       if (ctx.state === 'suspended') void ctx.resume();
     },
-    handle(events) {
+    handle(events, listener) {
       if (!ctx || ctx.state !== 'running') return;
-      for (const e of events) if (e.type === 'footstep') footstep(ctx, e.variant);
+      for (const e of events) {
+        // Sounds with a place fade with distance; twelve metres is silence.
+        const d = 'x' in e ? Math.hypot(e.x - listener.x, e.y - listener.y) : 0;
+        voice(ctx, e, Math.max(0, 1 - d / 12));
+      }
     },
   };
 }

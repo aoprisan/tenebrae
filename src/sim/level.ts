@@ -16,6 +16,14 @@ export interface Prop {
   d: number;
 }
 
+export type EnemyKind = 'possessed' | 'cultist';
+
+export interface EnemySpawn {
+  kind: EnemyKind;
+  x: number;
+  y: number;
+}
+
 /** Direction a recess opens towards: plus/minus grid x or y. */
 export type Facing = 'px' | 'nx' | 'py' | 'ny';
 
@@ -50,6 +58,7 @@ export interface Level {
   recesses: Recess[];
   lights: LightSource[];
   spawn: { x: number; y: number };
+  enemies: EnemySpawn[];
 }
 
 export function inBounds(level: Level, tx: number, ty: number): boolean {
@@ -101,6 +110,7 @@ function runs(rows: readonly string[], ch: string): Run[] {
  *   #  wall            .  floor           @  floor, player spawn
  *   n  burial niche    S  stair           P  pillar
  *   T  tomb chest      A  altar           c  candle stand (a light)
+ *   p  floor, a possessed host            k  floor, a cultist with a knife
  *
  * Adjacent n, S, T and A tiles merge into one piece.
  */
@@ -118,6 +128,7 @@ export function parseLevel(name: string, rows: readonly string[]): Level {
     recesses: [],
     lights: [],
     spawn: { x: 0.5, y: 0.5 },
+    enemies: [],
   };
   let spawned = false;
   for (let y = 0; y < height; y++) {
@@ -139,6 +150,12 @@ export function parseLevel(name: string, rows: readonly string[]): Level {
         case '@':
           level.spawn = { x: x + 0.5, y: y + 0.5 };
           spawned = true;
+          break;
+        case 'p':
+          level.enemies.push({ kind: 'possessed', x: x + 0.5, y: y + 0.5 });
+          break;
+        case 'k':
+          level.enemies.push({ kind: 'cultist', x: x + 0.5, y: y + 0.5 });
           break;
         case 'n':
           tile = Tile.Niche;

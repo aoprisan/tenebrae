@@ -86,6 +86,8 @@ uniform vec3 uLanternColor; // premultiplied by power
 uniform vec4 uLights[${MAX_LIGHTS}];  // xyz position, w power
 uniform vec3 uLightColor;
 uniform float uLightRadius;
+uniform vec3 uFlashColor;
+uniform float uFlash;       // 0..1, set per mesh: a struck body blanches for a moment
 varying vec3 vWorld;
 varying vec3 vNormal;
 varying vec2 vUv;
@@ -111,7 +113,8 @@ void main() {
   for (int i = 0; i < ${MAX_LIGHTS}; i++) {
     light += uLightColor * uLights[i].w * reach(uLights[i].xyz, uLightRadius, n);
   }
-  vec3 col = mix(albedo * light, vTint, vGlow) * sight;
+  vec3 col = mix(albedo * light, vTint, vGlow);
+  col = mix(col, uFlashColor, uFlash) * sight;
   gl_FragColor = vec4(col, 1.0);
 }`;
 
@@ -124,6 +127,8 @@ export interface WorldUniforms {
   uLights: { value: Vector4[] };
   uLightColor: { value: Vector3 };
   uLightRadius: { value: number };
+  uFlashColor: { value: Vector3 };
+  uFlash: { value: number };
 }
 
 export function createWorldMaterial(atlas: Texture, sight: Texture, gridW: number, gridH: number): ShaderMaterial & { uniforms: WorldUniforms } {
@@ -136,7 +141,10 @@ export function createWorldMaterial(atlas: Texture, sight: Texture, gridW: numbe
     uLights: { value: Array.from({ length: MAX_LIGHTS }, () => new Vector4(0, -100, 0, 0)) },
     uLightColor: { value: paletteVec('candle') },
     uLightRadius: { value: 3.2 },
+    uFlashColor: { value: paletteVec('bone') },
+    uFlash: { value: 0 },
   };
+  // The spread is a shallow copy: the material shares these uniform objects, so writes through `uniforms` reach it.
   const material = new ShaderMaterial({ vertexShader: WORLD_VERT, fragmentShader: WORLD_FRAG, uniforms: { ...uniforms } });
   return material as ShaderMaterial & { uniforms: WorldUniforms };
 }

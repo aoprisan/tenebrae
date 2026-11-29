@@ -48,7 +48,7 @@ CLAUDE.md
 - Rendering interpolates between the last two sim states.
 - The world is a tile grid (1 tile = 1 m). Actors move continuously; pathfinding is A* on the grid.
 - Any run is reproducible from `(seed, command log)`. Tests rely on this.
-- Debug URL parameters: `?seed=`, `?level=`, `?freeze=<tick>`, `?sight=1`, `?nopost=1`.
+- Debug URL parameters: `?seed=`, `?level=`, `?freeze=<tick>`, `?sight=1`, `?nopost=1`, `?hud=0`. `?level=arena` is a bare room with three enemies beside the door, for tests and tuning.
 - `window.tenebrae` is a read-only debug hook (tick, player, state hash, command log, draw calls) for tests and the console.
 
 ## 5. Graphics
@@ -97,7 +97,7 @@ Second sight swaps the lookup texture to the astral rows, adds a slow UV distort
 
 ### UI
 - Typewriter face for case files, a condensed sans for headings, both from system font stacks or a single small open-licence webfont.
-- HUD: faith and health as two candles that burn down. Tool slots along the bottom edge, sized for thumbs (minimum 48 px).
+- HUD: faith and health as two candles that burn down. Tool slots along the bottom edge, sized for thumbs (minimum 48 px). The HUD is DOM over the canvas: every colour it names is a palette colour, but the browser anti-aliases text edges, so the palette-only test examines the rendered view with `?hud=0`.
 - Case file screens look like manila folders with typed sheets and rubber stamps, drawn with CSS.
 
 ## 6. Audio
@@ -123,6 +123,20 @@ All synthesised with WebAudio; no sample files.
 | Salt | draw a line or circle spirits cannot cross | carried count |
 | Bell | stuns spirits in a radius | cooldown |
 | Revolver | ranged; harms humans only | six rounds, rare ammunition |
+
+### Controls
+- Tap the floor to walk. Tap an enemy to close on it and strike once: one tap, one swing, so that restraint is possible. Tap a kneeling host to exorcise it.
+- Holy water: tap the slot to take a vial in hand, then tap where it should land. The bell rings when its slot is tapped.
+- Bodies do not block the player's movement (enemies keep apart from one another). Revisit if fights feel weightless.
+
+### Combat numbers (M2)
+The values live in `src/sim/constants.ts` and `ENEMY_SPECS` in `src/sim/state.ts`; this is the intent behind them.
+- The blade does 20–30 in a narrow arc after a short windup. A struck cultist flinches and loses the blow he was preparing. The possessed do not flinch.
+- A possessed host at 30% health or less drops to its knees for 4 s. Holy water (1.5 m splash, no damage) does the same at any health. Left alone it rises again at half health.
+- Exorcism takes 2 s beside a kneeling host, holds the host down while it lasts, costs 5 faith to begin and returns 20 on success. Any blow taken, or walking away, breaks it. Killing a host costs 15 faith. At 0 faith the rite fails and the blade falls instead.
+- The bell is for spirits: it stuns the possessed within 5 m for 2.5 s (the thing inside the host hears it), does nothing to cultists, and is heard by everything within 10 m. Cooldown 10 s.
+- The possessed outrun the player, but their blow is slow enough to step out of. A cultist's nerve breaks once at low health; he runs for 4 s and comes back.
+- Enemies stand idle until the player is within 7 m and in line of sight; one that notices rouses others within 6 m.
 
 ### Second sight
 A toggle. Reveals astral geometry, hidden marks, shades, and which humans are possessed. Drains faith per second and raises a hidden attention value that spawns shades.
@@ -173,11 +187,11 @@ Each milestone is one branch and one pull request. Tick the boxes here as part o
 **Done when:** on a phone, standing still in the crypt for ten seconds feels uneasy, and the frame rate holds 60.
 
 ### M2 — Combat
-- [ ] Health, faith, HUD candles.
-- [ ] Blade, holy water, bell.
-- [ ] Possessed and cultist with simple state machines.
-- [ ] Hit, stagger and death feedback; screen shake kept subtle.
-- [ ] Sim tests for damage, stagger and faith rules.
+- [x] Health, faith, HUD candles.
+- [x] Blade, holy water, bell.
+- [x] Possessed and cultist with simple state machines.
+- [x] Hit, stagger and death feedback; screen shake kept subtle.
+- [x] Sim tests for damage, stagger and faith rules.
 
 **Done when:** a three-enemy room is tense and can be lost.
 

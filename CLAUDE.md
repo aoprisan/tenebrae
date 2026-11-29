@@ -38,7 +38,7 @@ tests/visual/ playwright screenshots
 
 - Every gameplay rule gets a vitest case in `tests/sim/`.
 - Visual tests load fixed `?seed=&freeze=` URLs at 390x844 and 844x390. Update baselines only in a dedicated commit, and look at the new image before committing it.
-- Debug URL parameters: `?seed=`, `?level=`, `?freeze=<tick>`, `?sight=1`, `?nopost=1`.
+- Debug URL parameters: `?seed=`, `?level=`, `?freeze=<tick>`, `?sight=1`, `?nopost=1`, `?hud=0`. `?level=arena` is the combat test room.
 
 ## Deployment
 
