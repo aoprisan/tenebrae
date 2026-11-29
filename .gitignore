@@ -1,0 +1,8 @@
+node_modules/
+dist/
+dev-dist/
+public/icons/
+test-results/
+playwright-report/
+*.tsbuildinfo
+.DS_Store
