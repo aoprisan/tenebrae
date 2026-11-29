@@ -49,6 +49,7 @@ CLAUDE.md
 - The world is a tile grid (1 tile = 1 m). Actors move continuously; pathfinding is A* on the grid.
 - Any run is reproducible from `(seed, command log)`. Tests rely on this.
 - Debug URL parameters: `?seed=`, `?level=`, `?freeze=<tick>`, `?sight=1`, `?nopost=1`.
+- `window.tenebrae` is a read-only debug hook (tick, player, state hash, command log, draw calls) for tests and the console.
 
 ## 5. Graphics
 
@@ -59,20 +60,21 @@ CLAUDE.md
 
 ### Scene
 - Geometry is built in code from a small kit: wall, arch, pillar, stair, door, pew, coffin, altar, shelf, pipe, rail. Merge static geometry per level chunk; instance repeated props.
-- Textures are generated at load into small canvases (64×64): brick, damp plaster, flagstone, wallpaper, wood, rust. Value noise plus simple patterns.
+- Textures are generated at load as 64×64 layers of one array texture (so a level stays one draw call): brick, damp plaster, flagstone, wallpaper, wood, rust, plus a plain layer for cloth and skin. Value noise plus simple patterns. One texture spans 2 m.
+- The camera never turns, so walls that would stand between it and the floor (those with floor on their far side) are cut away entirely, and only the two camera-facing sides of the remaining walls are built. Cut planes are unlit black.
 - Actors are low-poly robed or coated figures, under 200 triangles, with code-driven animation (walk bob, lunge, stagger, kneel). Silhouette matters; detail does not.
 
 ### Light
 - One primary light: the player's lantern. Hard radius of about 6 tiles with a steep falloff to pure black.
-- Line of sight is computed in `sim/` on the grid and passed to the shader as a texture, so walls occlude light without shadow maps.
+- Line of sight is computed in `sim/` on the grid and passed to the shader as a texture, so walls occlude light without shadow maps. Nothing outside the player's line of sight is drawn lit, whatever light falls on it.
 - Secondary lights: candles, a failing sodium lamp, a television. Each flickers from a seeded noise function.
 - Optional later: a single low-resolution shadow map for the lantern, behind a quality toggle.
 
 ### Post-process (one fullscreen pass)
 1. Film grain.
 2. Ordered dither (4×4 Bayer).
-3. Quantise to the palette through a lookup texture.
-4. Vignette.
+3. Quantise to the palette through a lookup texture. The lookup gives two palette colours and a mixing share per input colour; the dither picks between them. Only listed pairs of neighbouring colours may mix (`src/render/lut.ts`), which keeps the dither from approximating browns with red-green speckle.
+4. Vignette, dithered to coal rather than blended, so that only palette colours reach the screen.
 
 ### Palette
 
@@ -160,13 +162,13 @@ Each milestone is one branch and one pull request. Tick the boxes here as part o
 **Done when:** the Pages URL shows a blank installable app and CI is green.
 
 ### M1 — The look
-- [ ] One hand-authored crypt room (in code) built from the geometry kit.
-- [ ] Procedural textures.
-- [ ] Lantern light with grid line of sight and flicker.
-- [ ] Low-resolution target, post-process pass, palette lookup.
-- [ ] Tap or click to walk, with A* pathfinding.
-- [ ] Drone and footsteps.
-- [ ] Playwright screenshot of `?seed=1&freeze=120`.
+- [x] One hand-authored crypt room (in code) built from the geometry kit.
+- [x] Procedural textures.
+- [x] Lantern light with grid line of sight and flicker.
+- [x] Low-resolution target, post-process pass, palette lookup.
+- [x] Tap or click to walk, with A* pathfinding.
+- [x] Drone and footsteps.
+- [x] Playwright screenshot of `?seed=1&freeze=120`.
 
 **Done when:** on a phone, standing still in the crypt for ten seconds feels uneasy, and the frame rate holds 60.
 
