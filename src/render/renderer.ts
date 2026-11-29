@@ -8,14 +8,16 @@ import {
   Vector3,
   WebGLRenderer,
   WebGLRenderTarget,
+  type BufferGeometry,
 } from 'three';
 import { flicker } from '../gen/noise.ts';
-import { LANTERN_RADIUS, STRIDE } from '../sim/constants.ts';
-import type { Level } from '../sim/level.ts';
-import { buildPriest, LANTERN_DROP, LANTERN_PIVOT } from './actor.ts';
+import { BELL_RADIUS, BLADE_REACH, LANTERN_RADIUS, RITE_TICKS, STRIDE, TICK_SECONDS, WATER_FLIGHT, WATER_RADIUS } from '../sim/constants.ts';
+import type { EnemyKind, Level } from '../sim/level.ts';
+import { ENEMY_SPECS, type EnemyMode, type PlayerAction, type SimEvent } from '../sim/state.ts';
+import { buildCultist, buildPossessed, buildPriest, buildRing, buildVial, LANTERN_DROP, LANTERN_PIVOT } from './actor.ts';
 import { buildLevelGeometry } from './level-mesh.ts';
 import { createPostMaterial, createSightTexture, createTextureArray, createWorldMaterial, MAX_LIGHTS, paletteVec } from './materials.ts';
-import { PALETTE } from './palette.ts';
+import { PALETTE, rgb } from './palette.ts';
 
 /** The short side of the offscreen target, in pixels (PLAN.md section 5). */
 const SHORT_SIDE = 270;
@@ -25,25 +27,61 @@ const CAMERA_DISTANCE = 40;
 const YAW = Math.PI / 4;
 const PITCH = Math.PI / 6;
 
-/** What the renderer reads of the player for one sim state. */
+/** What the renderer reads of a body for one sim state. */
 export interface Pose {
   x: number;
   y: number;
   fx: number;
   fy: number;
   walked: number;
+}
+
+export interface PlayerPose extends Pose {
   moving: boolean;
+  action: PlayerAction;
+  actionTick: number;
+  riteTarget: number;
+}
+
+export interface EnemyPose extends Pose {
+  id: number;
+  kind: EnemyKind;
+  mode: EnemyMode;
+  timer: number;
+}
+
+export interface VialPose {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  age: number;
+}
+
+/** A copy of everything the renderer needs from one sim state. */
+export interface Snapshot {
+  player: PlayerPose;
+  enemies: EnemyPose[];
+  vials: VialPose[];
+}
+
+/** A sim event stamped with the tick count after the step that raised it. */
+export interface TimedEvent {
+  tick: number;
+  event: SimEvent;
 }
 
 export interface FrameInput {
   /** The last two sim states; the frame shows `prev` blended towards `curr` by `alpha`. */
-  prev: Pose;
-  curr: Pose;
+  prev: Snapshot;
+  curr: Snapshot;
   alpha: number;
   /** Sim time in seconds, including the fraction of the current tick. */
   time: number;
   /** Line-of-sight grid from the sim. */
   visible: Uint8Array;
+  /** Recent events, oldest first. Ones already shown are skipped. */
+  events: readonly TimedEvent[];
   /** Real seconds since the last frame, for cosmetic easing. 0 snaps everything (frozen frames). */
   dt: number;
 }
@@ -51,17 +89,43 @@ export interface FrameInput {
 export interface View {
   resize(width: number, height: number): void;
   frame(input: FrameInput): void;
-  /** Ground point under a client-space pixel, in grid coordinates. */
-  pick(clientX: number, clientY: number): { x: number; y: number };
+  /** Point under a client-space pixel on the horizontal plane at `height`, in grid coordinates. */
+  pick(clientX: number, clientY: number, height?: number): { x: number; y: number };
+  /** Forget all effects in flight: the run has started again. */
+  reset(): void;
   /** Draw calls in the last frame, both passes. */
   readonly drawCalls: number;
-  readonly triangles: { level: number; actor: number };
+  readonly triangles: { level: number; priest: number; possessed: number; cultist: number };
 }
 
 export interface ViewOptions {
   seed: number;
   nopost: boolean;
 }
+
+/** One figure on screen, with the cosmetic state that eases its pose. */
+interface Actor {
+  mesh: Mesh;
+  heading: number | null;
+  stride: number;
+  lean: number;
+  squash: number;
+  fall: number;
+  /** Sim time of the last blow it took. */
+  struck: number;
+}
+
+/** A short-lived flat glow: blade arc, splash, bell. */
+interface Effect {
+  mesh: Mesh;
+  start: number;
+  life: number;
+  from: number;
+  to: number;
+}
+
+const SHAKE_SECONDS = 0.35;
+const FLASH_SECONDS = 0.14;
 
 export function createView(canvas: HTMLCanvasElement, level: Level, options: ViewOptions): View {
   const renderer = new WebGLRenderer({ canvas, antialias: false, alpha: false, powerPreference: 'high-performance' });
@@ -85,18 +149,63 @@ export function createView(canvas: HTMLCanvasElement, level: Level, options: Vie
   const world = createWorldMaterial(atlas, sight, level.width, level.height);
 
   const scene = new Scene();
-  const levelGeometry = buildLevelGeometry(level);
-  const levelMesh = new Mesh(levelGeometry, world);
-  levelMesh.frustumCulled = false;
-  scene.add(levelMesh);
 
-  const priest = buildPriest();
-  const body = new Mesh(priest.body, world);
-  const lantern = new Mesh(priest.lantern, world);
+  /** Every mesh shares one material; the flash uniform is set per mesh just before it draws. */
+  function mesh(geometry: BufferGeometry, flash: () => number = () => 0): Mesh {
+    const m = new Mesh(geometry, world);
+    m.frustumCulled = false;
+    m.onBeforeRender = () => {
+      world.uniforms.uFlash.value = flash();
+      world.uniformsNeedUpdate = true;
+    };
+    return m;
+  }
+
+  const levelGeometry = buildLevelGeometry(level);
+  scene.add(mesh(levelGeometry));
+
+  function actor(geometry: BufferGeometry): Actor {
+    const a: Actor = { mesh: mesh(geometry, () => flashOf(a)), heading: null, stride: 0, lean: 0, squash: 1, fall: 0, struck: -Infinity };
+    // Heading first, then lean and roll about the figure's own axes.
+    a.mesh.rotation.order = 'YXZ';
+    scene.add(a.mesh);
+    return a;
+  }
+
+  let now = 0;
+  const flashOf = (a: Actor): number => {
+    const age = now - a.struck;
+    return age >= 0 && age < FLASH_SECONDS ? 1 - age / FLASH_SECONDS : 0;
+  };
+
+  const priestParts = buildPriest();
+  const priest = actor(priestParts.body);
+  const lantern = mesh(priestParts.lantern, () => flashOf(priest));
   lantern.position.set(...LANTERN_PIVOT);
-  body.add(lantern);
-  body.frustumCulled = lantern.frustumCulled = false;
-  scene.add(body);
+  priest.mesh.add(lantern);
+
+  const figures = { possessed: buildPossessed(), cultist: buildCultist() };
+  const enemies = level.enemies.map((spawn) => actor(figures[spawn.kind].body));
+
+  const tint = (name: Parameters<typeof rgb>[0]): [number, number, number] => {
+    const [r, g, b] = rgb(name);
+    return [r / 255, g / 255, b / 255];
+  };
+  const rings = {
+    slash: buildRing(tint('bone'), 0.72, 0.3),
+    splash: buildRing(tint('bone'), 0.8),
+    bell: buildRing(tint('candle'), 0.93),
+    rite: buildRing(tint('candle'), 0.86),
+  };
+  let effects: Effect[] = [];
+  let shakes: { start: number; power: number }[] = [];
+  let shown = 0;
+
+  const riteRing = mesh(rings.rite);
+  riteRing.visible = false;
+  scene.add(riteRing);
+  const vialGeometry = buildVial();
+  const vials: Mesh[] = [];
 
   const post = createPostMaterial(options.nopost);
   post.uniforms.tScene.value = target.texture;
@@ -107,11 +216,40 @@ export function createView(canvas: HTMLCanvasElement, level: Level, options: Vie
 
   const lanternColor = paletteVec('candle');
   const flame = new Vector3();
-
-  // Cosmetic state only: none of this feeds back into the sim.
-  let heading: number | null = null;
-  let stride = 0;
+  let ember = 1;
   let drawCalls = 0;
+
+  function spawn(geometry: BufferGeometry, x: number, y: number, z: number, life: number, from: number, to: number, start: number, heading = 0): void {
+    const m = mesh(geometry);
+    m.position.set(x, y, z);
+    m.rotation.y = heading;
+    scene.add(m);
+    effects.push({ mesh: m, start, life, from, to });
+  }
+
+  function show({ tick, event }: TimedEvent, actors: readonly Actor[]): void {
+    const at = (tick - 1) * TICK_SECONDS;
+    switch (event.type) {
+      case 'swing':
+        if (event.who === -1) spawn(rings.slash, event.x, 1, event.y, 0.16, BLADE_REACH * 0.8, BLADE_REACH, at, Math.atan2(event.fx, event.fy));
+        break;
+      case 'hit': {
+        const struck = event.who === -1 ? priest : actors[event.who];
+        if (struck) struck.struck = at;
+        // Kept subtle: a pixel for a blow given, two or three for a blow taken.
+        shakes.push({ start: at, power: event.who === -1 ? 2.5 : 1 });
+        break;
+      }
+      case 'splash':
+        spawn(rings.splash, event.x, 0.06, event.y, 0.4, 0.3, WATER_RADIUS, at);
+        break;
+      case 'bell':
+        spawn(rings.bell, event.x, 0.9, event.y, 0.6, 0.5, BELL_RADIUS, at);
+        break;
+      default:
+        break;
+    }
+  }
 
   return {
     resize(width, height) {
@@ -127,11 +265,26 @@ export function createView(canvas: HTMLCanvasElement, level: Level, options: Vie
       camera.updateProjectionMatrix();
     },
 
-    frame({ prev, curr, alpha, time, visible, dt }) {
-      const x = prev.x + (curr.x - prev.x) * alpha;
-      const z = prev.y + (curr.y - prev.y) * alpha;
-      const walked = prev.walked + (curr.walked - prev.walked) * alpha;
+    reset() {
+      for (const e of effects) scene.remove(e.mesh);
+      effects = [];
+      shakes = [];
+      shown = 0;
+      for (const a of [priest, ...enemies]) {
+        a.heading = null;
+        a.struck = -Infinity;
+      }
+    },
+
+    frame({ prev, curr, alpha, time, visible, events, dt }) {
+      now = time;
+      const mix = (a: number, b: number): number => a + (b - a) * alpha;
       const ease = (rate: number): number => (dt > 0 ? 1 - Math.exp(-rate * dt) : 1);
+
+      for (const e of events) {
+        if (e.tick > shown) show(e, enemies);
+      }
+      shown = Math.max(shown, events[events.length - 1]?.tick ?? 0);
 
       // Sight eases in and out so shadows sweep rather than pop from tile to tile.
       const k = ease(14);
@@ -142,33 +295,135 @@ export function createView(canvas: HTMLCanvasElement, level: Level, options: Vie
       }
       sight.needsUpdate = true;
 
-      // The priest: turn towards the heading, bob and sway with each stride.
-      const want = Math.atan2(curr.fx, curr.fy);
-      if (heading === null) heading = want;
-      const turn = Math.atan2(Math.sin(want - heading), Math.cos(want - heading));
-      heading += turn * ease(12);
-      stride += ((curr.moving ? 1 : 0) - stride) * ease(8);
-      const phase = (walked / STRIDE) * Math.PI;
-      body.position.set(x, Math.abs(Math.sin(phase)) * 0.045 * stride, z);
-      body.rotation.set(0, heading, Math.sin(phase) * 0.05 * stride);
+      /** Place a figure: turn to its heading, bob with its stride, ease into lean, crouch and fall. */
+      const place = (a: Actor, p: Pose, q: Pose, moving: boolean, lean: number, squash: number, fall: number, tremble: number): void => {
+        const want = Math.atan2(q.fx, q.fy);
+        if (a.heading === null) a.heading = want;
+        a.heading += Math.atan2(Math.sin(want - a.heading), Math.cos(want - a.heading)) * ease(12);
+        a.stride += ((moving ? 1 : 0) - a.stride) * ease(8);
+        a.lean += (lean - a.lean) * ease(14);
+        a.squash += (squash - a.squash) * ease(10);
+        a.fall += (fall - a.fall) * ease(7);
+        const phase = (mix(p.walked, q.walked) / STRIDE) * Math.PI;
+        const bob = Math.abs(Math.sin(phase)) * 0.045 * a.stride;
+        a.mesh.position.set(mix(p.x, q.x) + tremble, bob + a.fall * 0.14, mix(p.y, q.y));
+        a.mesh.rotation.set(a.lean * (1 - a.fall) - (a.fall * Math.PI) / 2, a.heading, Math.sin(phase) * 0.05 * a.stride * (1 - a.fall));
+        a.mesh.scale.set(1, a.squash, 1);
+      };
+
+      const dead = curr.player.action === 'dead';
+      const swinging = curr.player.action === 'swing';
+      const praying = curr.player.action === 'rite';
+      place(priest, prev.player, curr.player, curr.player.moving, swinging ? 0.3 : praying ? 0.12 : 0, 1, dead ? 1 : 0, 0);
+      const phase = (mix(prev.player.walked, curr.player.walked) / STRIDE) * Math.PI;
       // The lantern swings with the walk and never quite hangs still.
-      lantern.rotation.x = Math.sin(phase) * 0.3 * stride + Math.sin(time * 1.3) * 0.04;
+      lantern.rotation.x = Math.sin(phase) * 0.3 * priest.stride + Math.sin(time * 1.3) * 0.04;
       lantern.rotation.z = Math.sin(time * 0.9 + 1) * 0.03;
-      body.updateMatrixWorld(true);
+
+      curr.enemies.forEach((e, i) => {
+        const a = enemies[i];
+        if (!a) return;
+        const spec = ENEMY_SPECS[e.kind];
+        let lean = 0;
+        let squash = 1;
+        let fall = 0;
+        let tremble = 0;
+        switch (e.mode) {
+          case 'idle':
+            lean = e.kind === 'possessed' ? 0.08 + Math.sin(time * 0.8 + e.id) * 0.05 : 0;
+            break;
+          case 'chase':
+          case 'flee':
+            lean = e.kind === 'possessed' ? 0.2 : 0.12;
+            break;
+          case 'windup':
+            // Rear back, then come down as the blow falls.
+            lean = -0.4 + 0.9 * Math.max(0, 1 - (e.timer - alpha) / spec.windup) ** 3;
+            break;
+          case 'recover':
+            lean = 0.45 * Math.min(1, e.timer / spec.recover);
+            break;
+          case 'flinch':
+            lean = -0.35;
+            break;
+          case 'stagger':
+            lean = 0.5;
+            squash = 0.62;
+            tremble = Math.sin(time * 37 + e.id) * 0.012;
+            break;
+          case 'freed':
+            lean = 1.0;
+            squash = 0.55;
+            break;
+          case 'dead':
+            fall = 1;
+            break;
+        }
+        place(a, prev.enemies[i] ?? e, e, e.mode === 'chase' || e.mode === 'flee', lean, squash, fall, tremble);
+      });
+
+      // The rite: a ring of light closing on the host.
+      const host = praying ? curr.enemies[curr.player.riteTarget] : undefined;
+      riteRing.visible = host !== undefined;
+      if (host) {
+        const done = Math.min(1, (curr.player.actionTick + alpha) / RITE_TICKS);
+        const r = 1.3 - done * 0.9 + Math.sin(time * 9) * 0.04;
+        riteRing.position.set(host.x, 0.05, host.y);
+        riteRing.scale.set(r, 1, r);
+      }
+
+      curr.vials.forEach((v, i) => {
+        let m = vials[i];
+        if (!m) {
+          m = mesh(vialGeometry);
+          vials[i] = m;
+          scene.add(m);
+        }
+        const t = Math.min(1, (v.age + alpha) / WATER_FLIGHT);
+        m.position.set(v.x0 + (v.x1 - v.x0) * t, 1.1 * (1 - t) + Math.sin(t * Math.PI) * 1.4, v.y0 + (v.y1 - v.y0) * t);
+        m.visible = true;
+      });
+      for (let i = curr.vials.length; i < vials.length; i++) {
+        const m = vials[i];
+        if (m) m.visible = false;
+      }
+
+      effects = effects.filter((e) => {
+        const t = (time - e.start) / e.life;
+        if (t >= 1 || t < -1) {
+          scene.remove(e.mesh);
+          return false;
+        }
+        const r = e.from + (e.to - e.from) * Math.sqrt(Math.max(0, t));
+        e.mesh.visible = t >= 0;
+        e.mesh.scale.set(r, 1, r);
+        return true;
+      });
+
+      priest.mesh.updateMatrixWorld(true);
       flame.set(0, -LANTERN_DROP, 0).applyMatrix4(lantern.matrixWorld);
 
-      const glow = flicker(options.seed, time);
-      world.uniforms.uLantern.value.set(flame.x, flame.y, flame.z, LANTERN_RADIUS * (0.9 + 0.1 * glow));
+      // When the priest falls the lantern gutters to an ember: the dark closes in.
+      ember += ((dead ? 0.32 : 1) - ember) * ease(1.5);
+      const glow = flicker(options.seed, time) * ember;
+      world.uniforms.uLantern.value.set(flame.x, Math.max(flame.y, 0.25), flame.z, LANTERN_RADIUS * (0.9 + 0.1 * glow));
       world.uniforms.uLanternColor.value.copy(lanternColor).multiplyScalar(2.4 * glow);
       level.lights.slice(0, MAX_LIGHTS).forEach((light, i) => {
         const power = 0.9 * flicker(options.seed + 97 * (light.id + 1), time);
         world.uniforms.uLights.value[i]?.set(light.x, light.height, light.y, power);
       });
 
+      // Screen shake, in whole pixels, from blows landed within the last third of a second.
+      shakes = shakes.filter((s) => time - s.start < SHAKE_SECONDS);
+      let shake = 0;
+      for (const s of shakes) if (time >= s.start) shake = Math.max(shake, s.power * (1 - (time - s.start) / SHAKE_SECONDS));
+      const shakeX = Math.round(Math.sin(time * 97) * shake);
+      const shakeY = Math.round(Math.cos(time * 71) * shake);
+
       // Follow the player, snapped to whole target pixels so static geometry does not shimmer.
-      focus.set(x, 0.8, z);
-      const sx = Math.round(focus.dot(right) * PIXELS_PER_METRE) / PIXELS_PER_METRE;
-      const sy = Math.round(focus.dot(up) * PIXELS_PER_METRE) / PIXELS_PER_METRE;
+      focus.set(mix(prev.player.x, curr.player.x), 0.8, mix(prev.player.y, curr.player.y));
+      const sx = (Math.round(focus.dot(right) * PIXELS_PER_METRE) + shakeX) / PIXELS_PER_METRE;
+      const sy = (Math.round(focus.dot(up) * PIXELS_PER_METRE) + shakeY) / PIXELS_PER_METRE;
       const sz = focus.dot(forward);
       camera.position
         .set(0, 0, 0)
@@ -190,18 +445,23 @@ export function createView(canvas: HTMLCanvasElement, level: Level, options: Vie
       drawCalls = renderer.info.render.calls;
     },
 
-    pick(clientX, clientY) {
+    pick(clientX, clientY, height = 0) {
       const rect = canvas.getBoundingClientRect();
       const nx = ((clientX - rect.left) / rect.width) * 2 - 1;
       const ny = 1 - ((clientY - rect.top) / rect.height) * 2;
       const origin = camera.position.clone().addScaledVector(right, nx * camera.right).addScaledVector(up, ny * camera.top);
-      const t = -origin.y / forward.y;
+      const t = (height - origin.y) / forward.y;
       return { x: origin.x + forward.x * t, y: origin.z + forward.z * t };
     },
 
     get drawCalls() {
       return drawCalls;
     },
-    triangles: { level: levelGeometry.getAttribute('position').count / 3, actor: priest.triangles },
+    triangles: {
+      level: levelGeometry.getAttribute('position').count / 3,
+      priest: priestParts.triangles,
+      possessed: figures.possessed.triangles,
+      cultist: figures.cultist.triangles,
+    },
   };
 }

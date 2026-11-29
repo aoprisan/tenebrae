@@ -10,6 +10,8 @@ export interface DebugParams {
   sight: boolean;
   /** Skip the post-process pass. */
   nopost: boolean;
+  /** Draw the HUD. `?hud=0` hides it, for tests that examine the rendered view alone. */
+  hud: boolean;
 }
 
 function int(value: string | null): number | null {
@@ -25,5 +27,6 @@ export function parseDebugParams(search: string): DebugParams {
     freeze: int(q.get('freeze')),
     sight: q.get('sight') === '1',
     nopost: q.get('nopost') === '1',
+    hud: q.get('hud') !== '0',
   };
 }

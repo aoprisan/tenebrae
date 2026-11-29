@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { cryptLevel } from '../../src/gen/crypt.ts';
 import { STRIDE, TICK_HZ, WALK_SPEED } from '../../src/sim/constants.ts';
-import { parseLevel } from '../../src/sim/level.ts';
+import { parseLevel, type Level } from '../../src/sim/level.ts';
 import { isClear } from '../../src/sim/path.ts';
-import { createState, hashState, replay, step, type LoggedCommand, type SimEvent } from '../../src/sim/state.ts';
+import { createState, hashState, type LoggedCommand, type SimEvent } from '../../src/sim/state.ts';
+import { replay, step } from '../../src/sim/step.ts';
 
 const HALL = parseLevel('hall', ['############', '#@.........#', '############']);
+/** The crypt with nobody in it, for rules that are about walking. */
+const emptyCrypt = (): Level => ({ ...cryptLevel(), enemies: [] });
 
 describe('simulation', () => {
   it('starts at the spawn, standing still, seeing its own tile', () => {
@@ -43,7 +46,7 @@ describe('simulation', () => {
     events.push(...step(state, HALL, [{ type: 'walkTo', x: 9.5, y: 1.5 }]));
     for (let i = 0; i < 5 * TICK_HZ; i++) events.push(...step(state, HALL, []));
     expect(events.length).toBe(Math.floor(8 / STRIDE));
-    expect(events.every((e) => e.type === 'footstep' && e.surface === 'stone' && e.variant >= 0 && e.variant < 4)).toBe(true);
+    expect(events.every((e) => e.type === 'footstep' && e.who === -1 && e.surface === 'stone' && e.variant >= 0 && e.variant < 4)).toBe(true);
   });
 
   it('stop halts the walk; a new tap replaces the old route', () => {
@@ -59,7 +62,7 @@ describe('simulation', () => {
   });
 
   it('never stands inside anything solid while crossing the crypt', () => {
-    const level = cryptLevel();
+    const level = emptyCrypt();
     const state = createState(level, 1);
     const taps = [
       [13.5, 2.5],
@@ -79,7 +82,7 @@ describe('simulation', () => {
   });
 
   it('updates sight as the player moves', () => {
-    const level = cryptLevel();
+    const level = emptyCrypt();
     const state = createState(level, 1);
     const tomb = 7 * level.width + 7;
     expect(state.visible[tomb]).toBe(0);
@@ -91,11 +94,15 @@ describe('simulation', () => {
 
 describe('replay', () => {
   const level = cryptLevel();
+  // A run with walking, fighting, a throw and the bell in it.
   const log: LoggedCommand[] = [
-    { tick: 3, command: { type: 'walkTo', x: 13.2, y: 2.7 } },
-    { tick: 90, command: { type: 'walkTo', x: 6.1, y: 11.4 } },
+    { tick: 3, command: { type: 'walkTo', x: 7.2, y: 5.7 } },
+    { tick: 60, command: { type: 'bell' } },
+    { tick: 90, command: { type: 'throw', x: 8.5, y: 4.5 } },
+    { tick: 120, command: { type: 'engage', target: 0 } },
     { tick: 150, command: { type: 'stop' } },
-    { tick: 151, command: { type: 'walkTo', x: 8, y: 7.4 } },
+    { tick: 151, command: { type: 'engage', target: 1 } },
+    { tick: 260, command: { type: 'walkTo', x: 3, y: 7.4 } },
   ];
 
   it('(seed, command log) gives an identical state hash', () => {
@@ -125,6 +132,6 @@ describe('replay', () => {
 
   it('pins the hash of a known run', () => {
     // If this changes, every recorded run and visual baseline changes with it. Change it on purpose.
-    expect(hashState(replay(level, 1, [], 120))).toBe('cb4af537');
+    expect(hashState(replay(level, 1, [], 120))).toBe('b82dc0b3');
   });
 });

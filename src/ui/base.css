@@ -1,7 +1,14 @@
 /* Colours here must come from the palette in PLAN.md section 5. */
 :root {
   --coal: #0b0a0c;
+  --soot: #1c1a1e;
+  --damp-brick: #3a2a26;
+  --oxblood: #5c1a1b;
+  --nicotine: #b89b4a;
+  --sodium: #e08a2c;
+  --candle: #f2d38a;
   --bone: #cfc6b0;
+  --typewriter: 'American Typewriter', 'Courier Prime', 'Courier New', Courier, monospace;
   color-scheme: dark;
 }
 
@@ -27,4 +34,232 @@ body {
   display: block;
   background: var(--coal);
   image-rendering: pixelated;
+}
+
+/* --- HUD. Hard edges and whole pixels, to sit with the low-resolution view. --- */
+
+.hud {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  font-family: var(--typewriter);
+}
+
+.candles {
+  position: absolute;
+  top: calc(12px + env(safe-area-inset-top));
+  left: calc(14px + env(safe-area-inset-left));
+  display: flex;
+  gap: 10px;
+  align-items: flex-end;
+  height: 84px;
+}
+
+/* A candle on a pricket. The wax is as tall as what is left. */
+.candle {
+  position: relative;
+  width: 12px;
+  height: 64px;
+  display: flex;
+  align-items: flex-end;
+  border-bottom: 4px solid var(--damp-brick);
+}
+
+.candle::after {
+  content: '';
+  position: absolute;
+  left: -5px;
+  right: -5px;
+  bottom: -4px;
+  height: 4px;
+  background: var(--damp-brick);
+}
+
+.wax {
+  position: relative;
+  width: 100%;
+  min-height: 2px;
+  background: var(--bone);
+  box-shadow: inset -4px 0 0 var(--nicotine);
+  transition: height 0.25s steps(4);
+}
+
+.candle.health .wax {
+  background: var(--oxblood);
+  box-shadow: inset -4px 0 0 var(--damp-brick);
+}
+
+.flame {
+  position: absolute;
+  left: 2px;
+  bottom: 100%;
+  width: 8px;
+  height: 12px;
+  margin-bottom: 2px;
+  background: var(--candle);
+  box-shadow: inset 0 -4px 0 var(--sodium);
+  clip-path: polygon(50% 0, 100% 50%, 100% 100%, 0 100%, 0 50%);
+  transform-origin: 50% 100%;
+  animation: gutter 0.9s steps(1) infinite;
+}
+
+.candle.faith .flame {
+  animation-duration: 1.3s;
+}
+
+.candle.out .flame {
+  display: none;
+}
+
+@keyframes gutter {
+  0% {
+    transform: scale(1, 1);
+  }
+  30% {
+    transform: scale(0.75, 1.17);
+  }
+  55% {
+    transform: scale(1, 0.83);
+  }
+  80% {
+    transform: scale(0.75, 1);
+  }
+}
+
+.frozen .flame,
+.frozen .wax {
+  animation: none;
+  transition: none;
+}
+
+.tools {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(14px + env(safe-area-inset-bottom));
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+}
+
+/* Thumb-sized: never below 48 px. */
+.slot {
+  position: relative;
+  width: 56px;
+  height: 56px;
+  padding: 0;
+  border: 2px solid var(--damp-brick);
+  border-radius: 0;
+  background: var(--coal);
+  color: var(--bone);
+  font: inherit;
+  pointer-events: auto;
+  touch-action: manipulation;
+  overflow: hidden;
+}
+
+.slot.active {
+  border-color: var(--candle);
+}
+
+.slot .icon {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  background: var(--bone);
+}
+
+/* Spent, or not ready yet. */
+.slot.empty .icon,
+.slot.bell.empty .icon {
+  background: var(--damp-brick);
+}
+
+/* Blade: a long narrow point and a crossguard. */
+.slot.blade .icon {
+  width: 36px;
+  height: 36px;
+  clip-path: polygon(92% 0, 100% 8%, 42% 66%, 50% 74%, 42% 82%, 34% 74%, 14% 94%, 6% 86%, 26% 66%, 18% 58%, 26% 50%, 34% 58%);
+}
+
+/* Holy water: a stoppered vial. */
+.slot.water .icon {
+  width: 22px;
+  height: 34px;
+  clip-path: polygon(32% 0, 68% 0, 68% 24%, 100% 42%, 100% 100%, 0 100%, 0 42%, 32% 24%);
+}
+
+/* Bell: mouth, shoulders, crown and clapper. */
+.slot.bell .icon {
+  z-index: 1;
+  width: 32px;
+  height: 34px;
+  background: var(--nicotine);
+  clip-path: polygon(42% 0, 58% 0, 58% 12%, 76% 24%, 84% 70%, 100% 82%, 100% 88%, 60% 88%, 60% 100%, 40% 100%, 40% 88%, 0 88%, 0 82%, 16% 70%, 24% 24%, 42% 12%);
+}
+
+.slot .count {
+  position: absolute;
+  right: 3px;
+  bottom: 1px;
+  font-size: 13px;
+  line-height: 1;
+  color: var(--candle);
+}
+
+/* The bell's cooldown: soot drains off the slot from the top. */
+.slot .shade {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  background: var(--soot);
+}
+
+.notice {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 12%;
+  margin: 0 auto;
+  display: block;
+  box-sizing: border-box;
+  width: min(300px, 80vw);
+  padding: 18px 16px 14px;
+  border: 2px solid var(--oxblood);
+  border-radius: 0;
+  background: var(--coal);
+  color: var(--bone);
+  font: inherit;
+  text-align: center;
+  pointer-events: auto;
+}
+
+.notice[hidden] {
+  display: none;
+}
+
+.notice span {
+  display: block;
+}
+
+.notice .title {
+  font-size: 22px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--candle);
+}
+
+.notice .line {
+  margin-top: 10px;
+  font-size: 14px;
+  line-height: 1.35;
+}
+
+.notice .again {
+  margin-top: 14px;
+  font-size: 12px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--nicotine);
 }

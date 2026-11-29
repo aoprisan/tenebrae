@@ -7,8 +7,11 @@ declare global {
       tick: number;
       hash: string;
       drawCalls: number;
-      player: { x: number; y: number; moving: boolean };
+      outcome: string;
+      player: { x: number; y: number; moving: boolean; health: number; faith: number; water: number; bell: number; action: string };
+      enemies: readonly { id: number; kind: string; mode: string; hp: number; x: number; y: number }[];
       log: readonly unknown[];
+      project(x: number, y: number, height: number): { x: number; y: number };
     };
   }
 }
@@ -47,8 +50,15 @@ test('the crypt at seed 1, tick 120', async ({ page }) => {
   await expect(page).toHaveScreenshot('crypt.png');
 });
 
+test('a fight in the arena at seed 1, tick 45', async ({ page }) => {
+  await ready(page, '?level=arena&seed=1&freeze=45');
+  await expect(page).toHaveScreenshot('arena.png');
+});
+
+// The HUD is DOM: its colours are palette colours, but text edges are anti-aliased by the
+// browser. The palette rule is checked on the rendered view alone.
 test('only palette colours reach the screen, and the lantern lights something', async ({ page }) => {
-  await ready(page, '?seed=1&freeze=120');
+  await ready(page, '?seed=1&freeze=120&hud=0');
   const seen = await colours(page, await page.screenshot());
   expect(seen.filter((c) => !PALETTE.includes(c))).toEqual([]);
   expect(seen).toEqual(expect.arrayContaining(['#0b0a0c', '#3a2a26', '#b89b4a', '#f2d38a']));
@@ -78,6 +88,58 @@ test('tap to walk: the exorcist goes where the floor is tapped', async ({ page }
   const end = await page.evaluate(() => window.tenebrae?.player);
   expect(end?.x).toBeGreaterThan(start.x + 1.5);
   expect(end?.y).toBeLessThan(start.y);
+});
+
+test('the HUD: two candles that burn down, and thumb-sized tool slots', async ({ page }) => {
+  await ready(page, '?level=arena&seed=1');
+  for (const slot of await page.locator('.slot').all()) {
+    const box = await slot.boundingBox();
+    expect(Math.min(box?.width ?? 0, box?.height ?? 0)).toBeGreaterThanOrEqual(48);
+  }
+  const height = (kind: string): Promise<number> => page.locator(`.candle.${kind} .wax`).evaluate((el) => el.getBoundingClientRect().height);
+  const full = await height('health');
+  expect(await height('faith')).toBeLessThan(full);
+  // Stand still in the arena: the first blow lands within a couple of seconds.
+  await expect.poll(() => page.evaluate(() => window.tenebrae?.player.health), { timeout: 15000 }).toBeLessThan(100);
+  await expect.poll(() => height('health')).toBeLessThan(full);
+});
+
+test('the bell stuns the possessed and a tap on a kneeling host starts the rite', async ({ page }) => {
+  await ready(page, '?level=arena&seed=1');
+  await page.locator('.slot.bell').click();
+  await expect.poll(() => page.evaluate(() => window.tenebrae?.enemies.filter((e) => e.mode === 'stagger').length)).toBe(2);
+  expect(await page.evaluate(() => window.tenebrae?.player.bell)).toBeGreaterThan(0);
+  const chest = await page.evaluate(() => {
+    const e = window.tenebrae?.enemies[0];
+    return e ? window.tenebrae?.project(e.x, e.y, 0.9) : undefined;
+  });
+  if (!chest) throw new Error('no enemy');
+  await page.mouse.click(chest.x, chest.y);
+  await expect.poll(() => page.evaluate(() => window.tenebrae?.log.length)).toBe(2);
+  // He walks to the host and begins: faith is spent on the attempt whether or not it holds.
+  await expect.poll(() => page.evaluate(() => window.tenebrae?.player.faith), { timeout: 15000 }).not.toBe(50);
+});
+
+test('holy water: arm the slot, tap the floor, a vial is thrown', async ({ page }) => {
+  await ready(page, '?level=arena&seed=1');
+  await page.locator('.slot.water').click();
+  await expect(page.locator('.slot.water')).toHaveClass(/active/);
+  const view = page.viewportSize();
+  if (!view) throw new Error('no viewport');
+  await page.mouse.click(view.width / 2 + 60, view.height / 2 + 40);
+  await expect.poll(() => page.evaluate(() => window.tenebrae?.player.water)).toBe(2);
+  await expect(page.locator('.slot.water .count')).toHaveText('2');
+  await expect(page.locator('.slot.blade')).toHaveClass(/active/);
+});
+
+test('the room can be lost, and begun again', async ({ page }) => {
+  await ready(page, '?level=arena&seed=1');
+  await expect.poll(() => page.evaluate(() => window.tenebrae?.outcome), { timeout: 30000 }).toBe('dead');
+  await expect(page.locator('.notice')).toContainText('You are dead');
+  await page.locator('.notice').click();
+  await expect(page.locator('.notice')).toBeHidden();
+  expect(await page.evaluate(() => window.tenebrae?.player.health)).toBe(100);
+  expect(await page.evaluate(() => window.tenebrae?.tick)).toBeLessThan(60);
 });
 
 test('is installable: manifest, icons and service worker', async ({ page, request }) => {

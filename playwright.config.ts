@@ -10,7 +10,8 @@ export default defineConfig({
     baseURL: 'http://localhost:4173/tenebrae/',
     deviceScaleFactor: 1,
   },
-  expect: { toHaveScreenshot: { maxDiffPixelRatio: 0.01 } },
+  // Tight enough that a missing HUD candle fails; loose enough for font differences in the one HUD digit.
+  expect: { toHaveScreenshot: { maxDiffPixelRatio: 0.003 } },
   projects: [
     { name: 'portrait', use: { viewport: { width: 390, height: 844 } } },
     { name: 'landscape', use: { viewport: { width: 844, height: 390 } } },

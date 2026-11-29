@@ -1,33 +1,34 @@
 import type { Command } from '../sim/state.ts';
 
 /**
- * Tap or click to walk; hold and drag to keep steering. Touch, mouse and pen all arrive
- * as pointer events. `pick` turns a client pixel into a grid position.
+ * Tap or click to act; hold and drag to keep steering. Touch, mouse and pen all arrive as
+ * pointer events. `resolve` turns a client pixel into the command a tap there means:
+ * walk to the floor, engage an enemy, or throw what is in hand.
  */
 export function attachPointer(
   canvas: HTMLCanvasElement,
-  pick: (clientX: number, clientY: number) => { x: number; y: number },
+  resolve: (clientX: number, clientY: number, dragging: boolean) => Command | null,
   emit: (command: Command) => void,
   onGesture: () => void,
 ): void {
-  let held: number | null = null;
-  const walk = (e: PointerEvent): void => {
-    const p = pick(e.clientX, e.clientY);
-    emit({ type: 'walkTo', x: p.x, y: p.y });
-  };
+  let steering: number | null = null;
   canvas.addEventListener('pointerdown', (e) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     onGesture();
-    held = e.pointerId;
-    canvas.setPointerCapture(e.pointerId);
-    walk(e);
+    const command = resolve(e.clientX, e.clientY, false);
+    if (command) emit(command);
+    // Only a walk follows the finger; a strike or a throw is one deliberate tap.
+    steering = command?.type === 'walkTo' ? e.pointerId : null;
+    if (steering !== null) canvas.setPointerCapture(e.pointerId);
     e.preventDefault();
   });
   canvas.addEventListener('pointermove', (e) => {
-    if (e.pointerId === held) walk(e);
+    if (e.pointerId !== steering) return;
+    const command = resolve(e.clientX, e.clientY, true);
+    if (command) emit(command);
   });
   const release = (e: PointerEvent): void => {
-    if (e.pointerId === held) held = null;
+    if (e.pointerId === steering) steering = null;
   };
   canvas.addEventListener('pointerup', release);
   canvas.addEventListener('pointercancel', release);

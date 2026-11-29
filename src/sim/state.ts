@@ -1,10 +1,10 @@
-import { STRIDE, TICK_SECONDS, WALK_SPEED } from './constants.ts';
-import type { Level } from './level.ts';
+import { FAITH_START, HEALTH_MAX, WATER_START } from './constants.ts';
+import type { EnemyKind, Level } from './level.ts';
 import { computeVisibility } from './los.ts';
-import { findPath } from './path.ts';
-import { createPrng, nextInt, type Prng } from './prng.ts';
+import { createPrng, type Prng } from './prng.ts';
 
-export interface Player {
+/** Anything that walks a route across the grid. */
+export interface Mover {
   x: number;
   y: number;
   /** Facing, a unit vector on the grid. */
@@ -14,18 +14,76 @@ export interface Player {
   path: number[];
   /** Total distance walked, metres. Drives footfalls and the walk animation. */
   walked: number;
-  moving: boolean;
 }
+
+export const PLAYER_ACTIONS = ['none', 'swing', 'rite', 'dead'] as const;
+export type PlayerAction = (typeof PLAYER_ACTIONS)[number];
+
+export interface Player extends Mover {
+  moving: boolean;
+  /** Physical harm. At 0 the player is dead. */
+  health: number;
+  /** 0..100. Powers rites; at 0 they fail. */
+  faith: number;
+  /** Holy water vials carried. */
+  water: number;
+  /** Ticks until the bell can be rung again. */
+  bell: number;
+  action: PlayerAction;
+  /** Ticks spent in the current action. */
+  actionTick: number;
+  /** Enemy id the player is closing on to strike or exorcise, or -1. */
+  intent: number;
+  /** Enemy id being exorcised, or -1. */
+  riteTarget: number;
+  /** Ticks until the route to the intent is recomputed. */
+  repath: number;
+}
+
+export const ENEMY_MODES = ['idle', 'chase', 'windup', 'recover', 'flinch', 'stagger', 'flee', 'dead', 'freed'] as const;
+export type EnemyMode = (typeof ENEMY_MODES)[number];
+
+export interface Enemy extends Mover {
+  id: number;
+  kind: EnemyKind;
+  hp: number;
+  mode: EnemyMode;
+  /** Ticks left in a timed mode. */
+  timer: number;
+  repath: number;
+  /** A cultist's nerve breaks only once. */
+  fled: boolean;
+}
+
+/** A thrown vial of holy water in flight. */
+export interface Projectile {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  age: number;
+}
+
+export type Outcome = 'none' | 'dead' | 'cleared';
 
 export interface SimState {
   tick: number;
   rng: Prng;
   player: Player;
+  enemies: Enemy[];
+  projectiles: Projectile[];
+  outcome: Outcome;
   /** Line of sight from the player, one 0/1 per tile. Derived from the player's position. */
   visible: Uint8Array;
 }
 
-export type Command = { type: 'walkTo'; x: number; y: number } | { type: 'stop' };
+export type Command =
+  | { type: 'walkTo'; x: number; y: number }
+  | { type: 'stop' }
+  /** Close on an enemy and strike it once; if it is a staggered host, exorcise it instead. */
+  | { type: 'engage'; target: number }
+  | { type: 'throw'; x: number; y: number }
+  | { type: 'bell' };
 
 /** A command stamped with the tick whose step consumed it. A run replays from (seed, log). */
 export interface LoggedCommand {
@@ -34,96 +92,118 @@ export interface LoggedCommand {
 }
 
 export type Surface = 'stone';
-export type SimEvent = { type: 'footstep'; surface: Surface; variant: number; x: number; y: number };
+
+/** `who` is an enemy id, or -1 for the player. */
+export type SimEvent =
+  | { type: 'footstep'; who: number; surface: Surface; variant: number; x: number; y: number }
+  | { type: 'swing'; who: number; x: number; y: number; fx: number; fy: number }
+  | { type: 'hit'; who: number; damage: number; x: number; y: number }
+  | { type: 'alert'; who: number }
+  | { type: 'stagger'; who: number }
+  | { type: 'death'; who: number; kind: EnemyKind }
+  | { type: 'freed'; who: number; x: number; y: number }
+  | { type: 'riteStart'; who: number }
+  | { type: 'riteBroken' }
+  | { type: 'riteFail' }
+  | { type: 'throw' }
+  | { type: 'splash'; x: number; y: number }
+  | { type: 'bell'; x: number; y: number }
+  | { type: 'playerDied' }
+  | { type: 'cleared' };
+
+/** True while an enemy can still act or be acted on. */
+export function isActive(e: Enemy): boolean {
+  return e.mode !== 'dead' && e.mode !== 'freed';
+}
 
 export function createState(level: Level, seed: number): SimState {
   const state: SimState = {
     tick: 0,
     rng: createPrng(seed),
-    player: { x: level.spawn.x, y: level.spawn.y, fx: 1, fy: 0, path: [], walked: 0, moving: false },
+    player: {
+      x: level.spawn.x,
+      y: level.spawn.y,
+      fx: 1,
+      fy: 0,
+      path: [],
+      walked: 0,
+      moving: false,
+      health: HEALTH_MAX,
+      faith: FAITH_START,
+      water: WATER_START,
+      bell: 0,
+      action: 'none',
+      actionTick: 0,
+      intent: -1,
+      riteTarget: -1,
+      repath: 0,
+    },
+    enemies: level.enemies.map((spawn, id) => ({
+      id,
+      kind: spawn.kind,
+      x: spawn.x,
+      y: spawn.y,
+      fx: -1,
+      fy: 0,
+      path: [],
+      walked: 0,
+      hp: ENEMY_SPECS[spawn.kind].hp,
+      mode: 'idle',
+      timer: 0,
+      repath: 0,
+      fled: false,
+    })),
+    projectiles: [],
+    outcome: 'none',
     visible: new Uint8Array(level.width * level.height),
   };
   computeVisibility(level, state.player.x, state.player.y, state.visible);
   return state;
 }
 
-function movePlayer(state: SimState, events: SimEvent[]): void {
-  const p = state.player;
-  let budget = WALK_SPEED * TICK_SECONDS;
-  const before = Math.floor(p.walked / STRIDE);
-  while (budget > 0 && p.path.length >= 2) {
-    const wx = p.path[0] ?? p.x;
-    const wy = p.path[1] ?? p.y;
-    const dx = wx - p.x;
-    const dy = wy - p.y;
-    const dist = Math.sqrt(dx * dx + dy * dy);
-    if (dist > 1e-9) {
-      p.fx = dx / dist;
-      p.fy = dy / dist;
-    }
-    if (dist <= budget) {
-      p.x = wx;
-      p.y = wy;
-      p.path.splice(0, 2);
-      p.walked += dist;
-      budget -= dist;
-    } else {
-      p.x += p.fx * budget;
-      p.y += p.fy * budget;
-      p.walked += budget;
-      budget = 0;
-    }
-  }
-  p.moving = p.path.length > 0;
-  if (Math.floor(p.walked / STRIDE) > before) {
-    events.push({ type: 'footstep', surface: 'stone', variant: nextInt(state.rng, 4), x: p.x, y: p.y });
-  }
+export interface EnemySpec {
+  hp: number;
+  /** Metres per second. The player walks at 2.4. */
+  speed: number;
+  /** Notices the player within this distance, given line of sight. */
+  aggro: number;
+  /** Starts a blow when the player is this close. */
+  startReach: number;
+  /** The blow lands if the player is still this close when it falls. */
+  strikeReach: number;
+  windup: number;
+  recover: number;
+  damage: number;
 }
 
-/** Advance one tick. Mutates `state`; returns what happened for render and audio to read. */
-export function step(state: SimState, level: Level, commands: readonly Command[]): SimEvent[] {
-  const events: SimEvent[] = [];
-  const p = state.player;
-  for (const c of commands) {
-    if (c.type === 'walkTo') p.path = findPath(level, p.x, p.y, c.x, c.y);
-    else p.path = [];
-  }
-  movePlayer(state, events);
-  computeVisibility(level, p.x, p.y, state.visible);
-  state.tick++;
-  return events;
-}
+export const ENEMY_SPECS: Record<EnemyKind, EnemySpec> = {
+  // Fast melee: it outruns the player, but its blow is slow enough to step out of.
+  possessed: { hp: 75, speed: 3, aggro: 7, startReach: 1.1, strikeReach: 1.5, windup: 12, recover: 18, damage: 20 },
+  // A man with a knife: slower, quicker to strike, and he runs when badly hurt.
+  cultist: { hp: 45, speed: 2, aggro: 7, startReach: 1, strikeReach: 1.4, windup: 9, recover: 20, damage: 12 },
+};
 
-/** Run a whole command log from a fresh state. */
-export function replay(level: Level, seed: number, log: readonly LoggedCommand[], ticks: number): SimState {
-  const state = createState(level, seed);
-  let i = 0;
-  while (state.tick < ticks) {
-    const commands: Command[] = [];
-    while (i < log.length && (log[i]?.tick ?? Infinity) <= state.tick) {
-      const entry = log[i++];
-      if (entry) commands.push(entry.command);
-    }
-    step(state, level, commands);
-  }
-  return state;
-}
+/** A cultist below this share of health runs. */
+export const CULTIST_FLEE_HEALTH = 0.35;
+export const CULTIST_FLEE_TICKS = 120;
+export const CULTIST_FLEE_SPEED = 2.7;
 
 /** FNV-1a over the exact bits of everything that is not derived. */
 export function hashState(state: SimState): string {
   const p = state.player;
-  const floats = new Float64Array([p.x, p.y, p.fx, p.fy, p.walked, ...p.path]);
-  const bytes = new Uint8Array(floats.buffer);
-  let h = 0x811c9dc5;
-  const mix = (b: number): void => {
-    h = Math.imul(h ^ (b & 0xff), 0x01000193) >>> 0;
+  const n: number[] = [state.tick, state.rng.state, ['none', 'dead', 'cleared'].indexOf(state.outcome)];
+  const mover = (m: Mover): void => {
+    n.push(m.x, m.y, m.fx, m.fy, m.walked, m.path.length, ...m.path);
   };
-  for (const v of [state.tick, state.rng.state, p.moving ? 1 : 0, p.path.length]) {
-    mix(v);
-    mix(v >>> 8);
-    mix(v >>> 16);
-    mix(v >>> 24);
+  mover(p);
+  n.push(p.moving ? 1 : 0, p.health, p.faith, p.water, p.bell, PLAYER_ACTIONS.indexOf(p.action), p.actionTick, p.intent, p.riteTarget, p.repath);
+  for (const e of state.enemies) {
+    mover(e);
+    n.push(e.id, e.kind === 'possessed' ? 0 : 1, e.hp, ENEMY_MODES.indexOf(e.mode), e.timer, e.repath, e.fled ? 1 : 0);
   }
-  for (const b of bytes) mix(b);
+  for (const q of state.projectiles) n.push(q.x0, q.y0, q.x1, q.y1, q.age);
+  const bytes = new Uint8Array(new Float64Array(n).buffer);
+  let h = 0x811c9dc5;
+  for (const b of bytes) h = Math.imul(h ^ b, 0x01000193) >>> 0;
   return h.toString(16).padStart(8, '0');
 }
