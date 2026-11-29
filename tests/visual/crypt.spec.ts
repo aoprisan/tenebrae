@@ -183,10 +183,18 @@ test('the hidden door: found by walking to it with the sight open', async ({ pag
   await ready(page, '?seed=1');
   expect(await page.evaluate(() => window.tenebrae?.doors)).toEqual([false]);
   await page.locator('.slot.eye').click();
-  const before = await page.evaluate(() => window.tenebrae?.project(5.5, 4.6, 0));
-  if (!before) throw new Error('page not ready');
-  await page.mouse.click(before.x, before.y);
-  await expect.poll(() => page.evaluate(() => window.tenebrae?.doors), { timeout: 30000 }).toEqual([true]);
+  // Two taps: in portrait the door is off the side of the screen from the stair foot.
+  for (const [x, y] of [
+    [3.5, 6.5],
+    [5.5, 4.6],
+  ] as const) {
+    const at = await page.evaluate(([gx, gy]) => window.tenebrae?.project(gx ?? 0, gy ?? 0, 0), [x, y]);
+    if (!at) throw new Error('page not ready');
+    await page.mouse.click(at.x, at.y);
+    await expect.poll(() => page.evaluate(() => window.tenebrae?.player.moving)).toBe(true);
+    await expect.poll(() => page.evaluate(() => window.tenebrae?.player.moving), { timeout: 20000 }).toBe(false);
+  }
+  await expect.poll(() => page.evaluate(() => window.tenebrae?.doors), { timeout: 10000 }).toEqual([true]);
 });
 
 test('the room can be lost, and begun again', async ({ page }) => {
