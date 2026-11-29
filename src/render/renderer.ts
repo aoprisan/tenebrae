@@ -14,8 +14,8 @@ import { flicker } from '../gen/noise.ts';
 import { BELL_RADIUS, BLADE_REACH, LANTERN_RADIUS, RITE_TICKS, STRIDE, TICK_SECONDS, WATER_FLIGHT, WATER_RADIUS } from '../sim/constants.ts';
 import type { EnemyKind, Level } from '../sim/level.ts';
 import { ENEMY_SPECS, type EnemyMode, type PlayerAction, type SimEvent } from '../sim/state.ts';
-import { buildCultist, buildPossessed, buildPriest, buildRing, buildVial, LANTERN_DROP, LANTERN_PIVOT } from './actor.ts';
-import { buildLevelGeometry } from './level-mesh.ts';
+import { buildCultist, buildPossessed, buildPriest, buildRing, buildShade, buildVial, LANTERN_DROP, LANTERN_PIVOT } from './actor.ts';
+import { buildLevelGeometry, buildPickupGeometry, buildSaltGeometry } from './level-mesh.ts';
 import { createPostMaterial, createSightTexture, createTextureArray, createWorldMaterial, MAX_LIGHTS, paletteVec } from './materials.ts';
 import { PALETTE, rgb } from './palette.ts';
 
@@ -41,6 +41,7 @@ export interface PlayerPose extends Pose {
   action: PlayerAction;
   actionTick: number;
   riteTarget: number;
+  sight: boolean;
 }
 
 export interface EnemyPose extends Pose {
@@ -63,6 +64,13 @@ export interface Snapshot {
   player: PlayerPose;
   enemies: EnemyPose[];
   vials: VialPose[];
+  /** Per hidden door: opened. */
+  doors: boolean[];
+  /** Per pickup: taken. */
+  taken: boolean[];
+  /** The sim's salt grid (read only) and how many tiles of it are salted. */
+  salt: Uint8Array;
+  salted: number;
 }
 
 /** A sim event stamped with the tick count after the step that raised it. */
@@ -95,7 +103,7 @@ export interface View {
   reset(): void;
   /** Draw calls in the last frame, both passes. */
   readonly drawCalls: number;
-  readonly triangles: { level: number; priest: number; possessed: number; cultist: number };
+  readonly triangles: { level: number; priest: number; possessed: number; cultist: number; shade: number };
 }
 
 export interface ViewOptions {
@@ -151,21 +159,34 @@ export function createView(canvas: HTMLCanvasElement, level: Level, options: Vie
   const scene = new Scene();
 
   /** Every mesh shares one material; the flash uniform is set per mesh just before it draws. */
-  function mesh(geometry: BufferGeometry, flash: () => number = () => 0): Mesh {
+  function mesh(geometry: BufferGeometry, flash: () => number = () => 0, aura = 0): Mesh {
     const m = new Mesh(geometry, world);
     m.frustumCulled = false;
     m.onBeforeRender = () => {
       world.uniforms.uFlash.value = flash();
+      world.uniforms.uAura.value = aura;
       world.uniformsNeedUpdate = true;
     };
     return m;
   }
 
-  const levelGeometry = buildLevelGeometry(level);
-  scene.add(mesh(levelGeometry));
+  // The level is rebuilt when a hidden door opens; salt when salt is poured.
+  let doorsBuilt = level.doors.map(() => false);
+  const levelMesh = mesh(buildLevelGeometry(level, doorsBuilt));
+  scene.add(levelMesh);
+  let saltBuilt = 0;
+  const saltMesh = mesh(buildSaltGeometry(level, new Uint8Array(0)));
+  scene.add(saltMesh);
+  const pickupGeometry = { water: buildPickupGeometry('water'), salt: buildPickupGeometry('salt') };
+  const pickups = level.pickups.map((item) => {
+    const m = mesh(pickupGeometry[item.kind]);
+    m.position.set(item.x, 0, item.y);
+    scene.add(m);
+    return m;
+  });
 
-  function actor(geometry: BufferGeometry): Actor {
-    const a: Actor = { mesh: mesh(geometry, () => flashOf(a)), heading: null, stride: 0, lean: 0, squash: 1, fall: 0, struck: -Infinity };
+  function actor(geometry: BufferGeometry, aura = 0): Actor {
+    const a: Actor = { mesh: mesh(geometry, () => flashOf(a), aura), heading: null, stride: 0, lean: 0, squash: 1, fall: 0, struck: -Infinity };
     // Heading first, then lean and roll about the figure's own axes.
     a.mesh.rotation.order = 'YXZ';
     scene.add(a.mesh);
@@ -184,8 +205,10 @@ export function createView(canvas: HTMLCanvasElement, level: Level, options: Vie
   lantern.position.set(...LANTERN_PIVOT);
   priest.mesh.add(lantern);
 
-  const figures = { possessed: buildPossessed(), cultist: buildCultist() };
-  const enemies = level.enemies.map((spawn) => actor(figures[spawn.kind].body));
+  const figures = { possessed: buildPossessed(), cultist: buildCultist(), shade: buildShade() };
+  // Second sight shows which bodies are ridden.
+  const figure = (kind: EnemyKind): Actor => actor(figures[kind].body, kind === 'possessed' ? 1 : 0);
+  const enemies = level.enemies.map((spawn) => figure(spawn.kind));
 
   const tint = (name: Parameters<typeof rgb>[0]): [number, number, number] => {
     const [r, g, b] = rgb(name);
@@ -196,6 +219,8 @@ export function createView(canvas: HTMLCanvasElement, level: Level, options: Vie
     splash: buildRing(tint('bone'), 0.8),
     bell: buildRing(tint('candle'), 0.93),
     rite: buildRing(tint('candle'), 0.86),
+    rise: buildRing(tint('astralPale'), 0.7, 1, true),
+    door: buildRing(tint('astralPale'), 0.9, 1, true),
   };
   let effects: Effect[] = [];
   let shakes: { start: number; power: number }[] = [];
@@ -217,6 +242,7 @@ export function createView(canvas: HTMLCanvasElement, level: Level, options: Vie
   const lanternColor = paletteVec('candle');
   const flame = new Vector3();
   let ember = 1;
+  let astral = 0;
   let drawCalls = 0;
 
   function spawn(geometry: BufferGeometry, x: number, y: number, z: number, life: number, from: number, to: number, start: number, heading = 0): void {
@@ -246,6 +272,14 @@ export function createView(canvas: HTMLCanvasElement, level: Level, options: Vie
       case 'bell':
         spawn(rings.bell, event.x, 0.9, event.y, 0.6, 0.5, BELL_RADIUS, at);
         break;
+      case 'shadeRise':
+        spawn(rings.rise, event.x, 0.05, event.y, 0.9, 1.2, 0.2, at);
+        break;
+      case 'doorFound':
+        // The wall that was not a wall goes, with a jolt.
+        spawn(rings.door, event.x + 0.5, 0.05, event.y + 0.5, 0.9, 0.3, 3.5, at);
+        shakes.push({ start: at, power: 2 });
+        break;
       default:
         break;
     }
@@ -270,6 +304,8 @@ export function createView(canvas: HTMLCanvasElement, level: Level, options: Vie
       effects = [];
       shakes = [];
       shown = 0;
+      // Shades that rose during the run go with it.
+      for (const a of enemies.splice(level.enemies.length)) scene.remove(a.mesh);
       for (const a of [priest, ...enemies]) {
         a.heading = null;
         a.struck = -Infinity;
@@ -281,10 +317,31 @@ export function createView(canvas: HTMLCanvasElement, level: Level, options: Vie
       const mix = (a: number, b: number): number => a + (b - a) * alpha;
       const ease = (rate: number): number => (dt > 0 ? 1 - Math.exp(-rate * dt) : 1);
 
+      // Shades rise mid-run: give each new enemy a figure before anything refers to it.
+      for (let i = enemies.length; i < curr.enemies.length; i++) enemies.push(figure(curr.enemies[i]?.kind ?? 'shade'));
+
       for (const e of events) {
         if (e.tick > shown) show(e, enemies);
       }
       shown = Math.max(shown, events[events.length - 1]?.tick ?? 0);
+
+      if (curr.doors.some((open, d) => open !== doorsBuilt[d])) {
+        doorsBuilt = curr.doors.slice();
+        levelMesh.geometry.dispose();
+        levelMesh.geometry = buildLevelGeometry(level, doorsBuilt);
+      }
+      if (curr.salted !== saltBuilt) {
+        saltBuilt = curr.salted;
+        saltMesh.geometry.dispose();
+        saltMesh.geometry = buildSaltGeometry(level, curr.salt);
+      }
+      pickups.forEach((m, i) => (m.visible = !curr.taken[i]));
+
+      // Second sight opens and closes over a third of a second.
+      astral += ((curr.player.sight ? 1 : 0) - astral) * ease(9);
+      world.uniforms.uAstral.value = astral;
+      post.uniforms.uAstral.value = astral;
+      post.uniforms.uTime.value = time;
 
       // Sight eases in and out so shadows sweep rather than pop from tile to tile.
       const k = ease(14);
@@ -328,6 +385,14 @@ export function createView(canvas: HTMLCanvasElement, level: Level, options: Vie
         let squash = 1;
         let fall = 0;
         let tremble = 0;
+        if (e.kind === 'shade') {
+          // No feet, no stride: it drifts, gathers before it strikes, and thins to nothing when destroyed.
+          lean = e.mode === 'windup' ? -0.3 + 0.8 * Math.max(0, 1 - (e.timer - alpha) / spec.windup) ** 3 : e.mode === 'flinch' ? -0.4 : 0.1;
+          squash = e.mode === 'dead' ? 0.02 : e.mode === 'stagger' ? 0.8 : 1 + Math.sin(time * 1.7 + e.id) * 0.04;
+          tremble = e.mode === 'stagger' ? Math.sin(time * 37 + e.id) * 0.02 : Math.sin(time * 1.1 + e.id * 2) * 0.03;
+          place(a, prev.enemies[i] ?? e, e, false, lean, squash, 0, tremble);
+          return;
+        }
         switch (e.mode) {
           case 'idle':
             lean = e.kind === 'possessed' ? 0.08 + Math.sin(time * 0.8 + e.id) * 0.05 : 0;
@@ -458,7 +523,8 @@ export function createView(canvas: HTMLCanvasElement, level: Level, options: Vie
       return drawCalls;
     },
     triangles: {
-      level: levelGeometry.getAttribute('position').count / 3,
+      level: levelMesh.geometry.getAttribute('position').count / 3,
+      shade: figures.shade.triangles,
       priest: priestParts.triangles,
       possessed: figures.possessed.triangles,
       cultist: figures.cultist.triangles,

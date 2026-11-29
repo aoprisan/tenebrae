@@ -8,7 +8,9 @@ declare global {
       hash: string;
       drawCalls: number;
       outcome: string;
-      player: { x: number; y: number; moving: boolean; health: number; faith: number; water: number; bell: number; action: string };
+      player: { x: number; y: number; moving: boolean; health: number; faith: number; water: number; salt: number; bell: number; sight: boolean; action: string };
+      doors: readonly boolean[];
+      salted: readonly (readonly [number, number])[];
       enemies: readonly { id: number; kind: string; mode: string; hp: number; x: number; y: number }[];
       log: readonly unknown[];
       project(x: number, y: number, height: number): { x: number; y: number };
@@ -53,6 +55,18 @@ test('the crypt at seed 1, tick 120', async ({ page }) => {
 test('a fight in the arena at seed 1, tick 45', async ({ page }) => {
   await ready(page, '?level=arena&seed=1&freeze=45');
   await expect(page).toHaveScreenshot('arena.png');
+});
+
+test('second sight in the crypt at seed 1, tick 120', async ({ page }) => {
+  await ready(page, '?seed=1&freeze=120&sight=1');
+  await expect(page).toHaveScreenshot('crypt-sight.png');
+});
+
+test('second sight shows only coal and the astral rows', async ({ page }) => {
+  await ready(page, '?seed=1&freeze=120&sight=1&hud=0');
+  const seen = await colours(page, await page.screenshot());
+  expect(seen.filter((c) => !['#0b0a0c', '#2a2350', '#6b4fa3', '#b9c4ff'].includes(c))).toEqual([]);
+  expect(seen).toEqual(expect.arrayContaining(['#2a2350', '#6b4fa3', '#b9c4ff']));
 });
 
 // The HUD is DOM: its colours are palette colours, but text edges are anti-aliased by the
@@ -130,6 +144,57 @@ test('holy water: arm the slot, tap the floor, a vial is thrown', async ({ page 
   await expect.poll(() => page.evaluate(() => window.tenebrae?.player.water)).toBe(2);
   await expect(page.locator('.slot.water .count')).toHaveText('2');
   await expect(page.locator('.slot.blade')).toHaveClass(/active/);
+});
+
+test('the eye opens second sight, and faith burns while it is open', async ({ page }) => {
+  await ready(page, '?level=arena&seed=1');
+  await page.locator('.slot.eye').click();
+  await expect.poll(() => page.evaluate(() => window.tenebrae?.player.sight)).toBe(true);
+  await expect(page.locator('.slot.eye')).toHaveClass(/active/);
+  await expect.poll(() => page.evaluate(() => window.tenebrae?.player.faith), { timeout: 15000 }).toBeLessThan(50);
+  await page.locator('.slot.eye').click();
+  await expect.poll(() => page.evaluate(() => window.tenebrae?.player.sight)).toBe(false);
+});
+
+test('salt is drawn with the finger, a tile at a time', async ({ page }) => {
+  await ready(page, '?seed=1');
+  await page.locator('.slot.salt').click();
+  await expect(page.locator('.slot.salt')).toHaveClass(/active/);
+  const at = (x: number, y: number): Promise<{ x: number; y: number } | undefined> => page.evaluate(([gx, gy]) => window.tenebrae?.project(gx ?? 0, gy ?? 0, 0), [x, y]);
+  const from = await at(3.5, 8.5);
+  const to = await at(3.5, 10.5);
+  if (!from || !to) throw new Error('page not ready');
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps: 12 });
+  await page.mouse.up();
+  await expect.poll(() => page.evaluate(() => window.tenebrae?.salted)).toEqual([
+    [3, 8],
+    [3, 9],
+    [3, 10],
+  ]);
+  expect(await page.evaluate(() => window.tenebrae?.player.salt)).toBe(5);
+  await expect(page.locator('.slot.salt .count')).toHaveText('5');
+  // Pouring salt is not walking.
+  expect(await page.evaluate(() => window.tenebrae?.player.x)).toBe(2.5);
+});
+
+test('the hidden door: found by walking to it with the sight open', async ({ page }) => {
+  await ready(page, '?seed=1');
+  expect(await page.evaluate(() => window.tenebrae?.doors)).toEqual([false]);
+  await page.locator('.slot.eye').click();
+  // Two taps: in portrait the door is off the side of the screen from the stair foot.
+  for (const [x, y] of [
+    [3.5, 6.5],
+    [5.5, 4.6],
+  ] as const) {
+    const at = await page.evaluate(([gx, gy]) => window.tenebrae?.project(gx ?? 0, gy ?? 0, 0), [x, y]);
+    if (!at) throw new Error('page not ready');
+    await page.mouse.click(at.x, at.y);
+    await expect.poll(() => page.evaluate(() => window.tenebrae?.player.moving)).toBe(true);
+    await expect.poll(() => page.evaluate(() => window.tenebrae?.player.moving), { timeout: 20000 }).toBe(false);
+  }
+  await expect.poll(() => page.evaluate(() => window.tenebrae?.doors), { timeout: 10000 }).toEqual([true]);
 });
 
 test('the room can be lost, and begun again', async ({ page }) => {

@@ -7,13 +7,16 @@ import { createView, type Snapshot, type TimedEvent, type View } from '../render
 import { TICK_SECONDS } from '../sim/constants.ts';
 import { createState, hashState, isActive, type Command, type LoggedCommand, type Outcome, type SimState } from '../sim/state.ts';
 import { step } from '../sim/step.ts';
-import { createHud } from '../ui/hud.ts';
+import { createHud, type Armed } from '../ui/hud.ts';
 import { parseDebugParams } from './params.ts';
 
 /** Read-only hooks for tests and the console. */
 interface DebugHook {
   readonly tick: number;
-  readonly player: { x: number; y: number; moving: boolean; health: number; faith: number; water: number; bell: number; action: string };
+  readonly player: { x: number; y: number; moving: boolean; health: number; faith: number; water: number; salt: number; bell: number; sight: boolean; action: string };
+  readonly doors: readonly boolean[];
+  /** Salted tiles, as [x, y] pairs. */
+  readonly salted: readonly (readonly [number, number])[];
   readonly enemies: readonly { id: number; kind: string; mode: string; hp: number; x: number; y: number }[];
   readonly outcome: Outcome;
   readonly hash: string;
@@ -31,9 +34,13 @@ declare global {
 }
 
 function snapshot(state: SimState): Snapshot {
-  const { x, y, fx, fy, walked, moving, action, actionTick, riteTarget } = state.player;
+  const { x, y, fx, fy, walked, moving, action, actionTick, riteTarget, sight } = state.player;
   return {
-    player: { x, y, fx, fy, walked, moving, action, actionTick, riteTarget },
+    player: { x, y, fx, fy, walked, moving, action, actionTick, riteTarget, sight },
+    doors: state.doors.slice(),
+    taken: state.taken.slice(),
+    salt: state.salt,
+    salted: state.salt.reduce((a, b) => a + b, 0),
     enemies: state.enemies.map((e) => ({ id: e.id, kind: e.kind, x: e.x, y: e.y, fx: e.fx, fy: e.fy, walked: e.walked, mode: e.mode, timer: e.timer })),
     vials: state.projectiles.map((q) => ({ ...q })),
   };
@@ -53,8 +60,9 @@ function boot(): void {
   let pending: Command[] = [];
   let recent: TimedEvent[] = [];
   let prev = snapshot(state);
-  // A vial in hand: the next tap on the world throws it. Interface state, not sim state.
-  let armed = false;
+  // A vial or the salt in hand: the next tap on the world uses it.
+  let armed: Armed = 'none';
+  let lastSalted = -1;
 
   let view: View;
   try {
@@ -70,6 +78,8 @@ function boot(): void {
   const queue = (c: Command): void => {
     // Only the latest movement order per tick matters; a drag would otherwise flood the log.
     if (c.type === 'walkTo' || c.type === 'engage') pending = pending.filter((q) => q.type !== 'walkTo' && q.type !== 'engage');
+    // Two taps on the eye within one tick would cancel out; keep one.
+    if (c.type === 'sight' && pending.some((q) => q.type === 'sight')) return;
     pending.push(c);
   };
 
@@ -87,15 +97,20 @@ function boot(): void {
     ? createHud(
         document.body,
         {
-          onBlade: () => (armed = false),
-          onWater: () => (armed = !armed && state.player.water > 0),
+          onBlade: () => (armed = 'none'),
+          onWater: () => (armed = armed !== 'water' && state.player.water > 0 ? 'water' : 'none'),
+          onSalt: () => {
+            armed = armed !== 'salt' && state.player.salt > 0 ? 'salt' : 'none';
+            lastSalted = -1;
+          },
           onBell: () => queue({ type: 'bell' }),
+          onSight: () => queue({ type: 'sight' }),
           onAgain: () => {
             state = createState(level, params.seed);
             log = [];
             pending = [];
             recent = [];
-            armed = false;
+            armed = 'none';
             prev = snapshot(state);
             view.reset();
           },
@@ -116,9 +131,19 @@ function boot(): void {
   /** What a tap at a client pixel means. */
   const resolve = (clientX: number, clientY: number, dragging: boolean): Command | null => {
     const ground = view.pick(clientX, clientY, 0);
+    if (armed === 'salt') {
+      // Salt is drawn with the finger: one command per tile it crosses.
+      const tx = Math.floor(ground.x);
+      const ty = Math.floor(ground.y);
+      const tile = ty * level.width + tx;
+      if (tile === lastSalted) return null;
+      lastSalted = tile;
+      if (state.player.salt <= 1) armed = 'none';
+      return { type: 'salt', x: tx, y: ty };
+    }
     if (dragging) return { type: 'walkTo', x: ground.x, y: ground.y };
-    if (armed) {
-      armed = false;
+    if (armed === 'water') {
+      armed = 'none';
       return { type: 'throw', x: ground.x, y: ground.y };
     }
     // A figure is tall: a tap on its chest lands on the floor well behind its feet. Test both.
@@ -126,7 +151,9 @@ function boot(): void {
     let target = -1;
     let best = 0.75;
     for (const e of state.enemies) {
+      // What cannot be seen cannot be picked out: the dark hides everyone, and shades need the sight.
       if (!isActive(e) || state.visible[Math.floor(e.y) * level.width + Math.floor(e.x)] !== 1) continue;
+      if (e.kind === 'shade' && !state.player.sight) continue;
       const d = Math.min(Math.hypot(e.x - ground.x, e.y - ground.y), Math.hypot(e.x - chest.x, e.y - chest.y));
       if (d < best) {
         best = d;
@@ -141,8 +168,18 @@ function boot(): void {
       return state.tick;
     },
     get player() {
-      const { x, y, moving, health, faith, water, bell, action } = state.player;
-      return { x, y, moving, health, faith, water, bell, action };
+      const { x, y, moving, health, faith, water, salt, bell, sight, action } = state.player;
+      return { x, y, moving, health, faith, water, salt, bell, sight, action };
+    },
+    get doors() {
+      return state.doors.slice();
+    },
+    get salted() {
+      const out: [number, number][] = [];
+      state.salt.forEach((v, i) => {
+        if (v !== 0) out.push([i % level.width, Math.floor(i / level.width)]);
+      });
+      return out;
     },
     get enemies() {
       return state.enemies.map(({ id, kind, mode, hp, x, y }) => ({ id, kind, mode, hp, x, y }));
@@ -180,6 +217,9 @@ function boot(): void {
     document.documentElement.dataset.ready = '1';
     document.documentElement.dataset.seed = String(params.seed);
   };
+
+  // ?sight=1: the run begins with second sight open. It goes in the log like any command.
+  if (params.sight) queue({ type: 'sight' });
 
   if (params.freeze !== null) {
     // Visual tests: advance to the tick, hold one frame, take no input.

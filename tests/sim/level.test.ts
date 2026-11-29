@@ -31,6 +31,32 @@ describe('level', () => {
     expect(isOpaque(level, 0, -1)).toBe(true);
   });
 
+  it('open floor that only a hidden door leads to is secret', () => {
+    const level = parseLevel('t', ['#######', '#w.#..#', '###D###', '#@...s#', '#######']);
+    expect(level.doors).toEqual([{ x: 3, y: 2 }]);
+    expect([isSolid(level, 3, 2), isOpaque(level, 3, 2)]).toEqual([true, true]);
+    const secret = (x: number, y: number): number => level.secret[y * level.width + x] ?? -1;
+    // Both rooms above the door are walled from each other and from the spawn; only the
+    // tiles the door touches belong to it.
+    expect([secret(1, 3), secret(5, 3)]).toEqual([0, 0]);
+    expect(level.pickups).toEqual([
+      { kind: 'water', x: 1.5, y: 1.5 },
+      { kind: 'salt', x: 5.5, y: 3.5 },
+    ]);
+    const behind = parseLevel('t', ['#####', '#.*.#', '##D##', '#@..#', '#####']);
+    expect([1, 2, 3].map((x) => behind.secret[1 * behind.width + x])).toEqual([1, 1, 1]);
+    expect(behind.marks).toEqual([{ x: 2, y: 1 }]);
+    expect(behind.secret[3 * behind.width + 2]).toBe(0);
+  });
+
+  it('the crypt hides a reliquary behind the north wall', () => {
+    const level = cryptLevel();
+    expect(level.doors).toEqual([{ x: 5, y: 3 }]);
+    expect(level.secret.filter((v) => v === 1).length).toBe(6);
+    expect(level.pickups.map((q) => q.kind)).toEqual(['water', 'salt']);
+    expect(level.marks.length).toBe(3);
+  });
+
   it('rejects ragged maps, unknown tiles and maps without a spawn', () => {
     expect(() => parseLevel('t', ['###', '#@'])).toThrow(/length/);
     expect(() => parseLevel('t', ['#?#', '#@#'])).toThrow(/unknown tile/);
@@ -42,7 +68,7 @@ describe('level', () => {
     expect(isClear(level, level.spawn.x, level.spawn.y)).toBe(true);
     const seen = reachable(level, Math.floor(level.spawn.x), Math.floor(level.spawn.y));
     for (let i = 0; i < seen.length; i++) {
-      if (level.solid[i] === 0) expect(seen[i], `tile ${i % level.width},${Math.floor(i / level.width)}`).toBe(1);
+      if (level.solid[i] === 0 && level.secret[i] === 0) expect(seen[i], `tile ${i % level.width},${Math.floor(i / level.width)}`).toBe(1);
     }
     expect(level.lights.length).toBe(2);
     expect(level.recesses.filter((r) => r.kind === 'niche').length).toBe(4);

@@ -19,6 +19,9 @@ const LINEN: Style = { texture: 'plain', tint: [0.85, 0.8, 0.68] };
 const FRONTAL: Style = { texture: 'plain', tint: [0.5, 0.11, 0.11] };
 const WAX: Style = { texture: 'plain', tint: [0.85, 0.8, 0.66] };
 const FLAME: Style = { texture: 'plain', tint: [0.95, 0.83, 0.54], glow: true };
+// Astral pale: marks that only second sight shows.
+const SIGIL: Style = { texture: 'plain', tint: [0.73, 0.77, 1], astral: true };
+const SALT: Style = { texture: 'plain', tint: [1.05, 1.02, 0.95] };
 
 /** One floor tile at the local origin. */
 export function floor(b: MeshBuilder, x: number, z: number): void {
@@ -138,4 +141,60 @@ export function candleStand(b: MeshBuilder, cx: number, cz: number): void {
   b.box(cx - 0.12, 1.1, cz - 0.12, cx + 0.12, 1.14, cz + 0.12, IRON);
   b.box(cx - 0.045, 1.14, cz - 0.045, cx + 0.045, 1.38, cz + 0.045, WAX);
   b.box(cx - 0.035, 1.39, cz - 0.035, cx + 0.035, 1.5, cz + 0.035, FLAME);
+}
+
+/**
+ * The mark on a hidden door, on the wall face at local z = 0 looking along +z: a doorway
+ * drawn in light, with a barred cross where the latch would be. Astral only.
+ */
+export function doorSigil(b: MeshBuilder): void {
+  const z0 = 0.01;
+  const z1 = 0.03;
+  b.box(0.1, 0, z0, 0.16, 2.0, z1, SIGIL);
+  b.box(0.84, 0, z0, 0.9, 2.0, z1, SIGIL);
+  b.box(0.1, 2.0, z0, 0.9, 2.06, z1, SIGIL);
+  b.box(0.47, 0.85, z0, 0.53, 1.6, z1, SIGIL);
+  b.box(0.32, 1.3, z0, 0.68, 1.36, z1, SIGIL);
+  b.box(0.38, 1.05, z0, 0.62, 1.1, z1, SIGIL);
+}
+
+/** A mark on the floor of tile (x, z): a diamond with an arrowhead in it. Astral only. */
+export function floorSigil(b: MeshBuilder, x: number, z: number): void {
+  const cx = x + 0.5;
+  const cz = z + 0.5;
+  const y = 0.03;
+  const r = 0.36;
+  b.strip(cx - r, cz, cx, cz - r, y, 0.06, SIGIL);
+  b.strip(cx, cz - r, cx + r, cz, y, 0.06, SIGIL);
+  b.strip(cx + r, cz, cx, cz + r, y, 0.06, SIGIL);
+  b.strip(cx, cz + r, cx - r, cz, y, 0.06, SIGIL);
+  b.strip(cx, cz + 0.16, cx, cz - 0.18, y, 0.06, SIGIL);
+  b.strip(cx - 0.12, cz - 0.06, cx, cz - 0.2, y, 0.05, SIGIL);
+  b.strip(cx + 0.12, cz - 0.06, cx, cz - 0.2, y, 0.05, SIGIL);
+}
+
+/** Salt poured across tile (x, z): a broken band of pale grains, corner to corner both ways. */
+export function saltPatch(b: MeshBuilder, x: number, z: number): void {
+  const y = 0.02;
+  for (let i = 0; i < 5; i++) {
+    const t = 0.12 + i * 0.19;
+    b.box(x + t - 0.07, 0, z + t - 0.07, x + t + 0.07, y, z + t + 0.07, SALT);
+    if (i !== 2) b.box(x + 1 - t - 0.07, 0, z + t - 0.07, x + 1 - t + 0.07, y, z + t + 0.07, SALT);
+  }
+  b.box(x + 0.42, 0, z + 0.05, x + 0.58, y, z + 0.17, SALT);
+  b.box(x + 0.42, 0, z + 0.83, x + 0.58, y, z + 0.95, SALT);
+  b.box(x + 0.05, 0, z + 0.42, x + 0.17, y, z + 0.58, SALT);
+  b.box(x + 0.83, 0, z + 0.42, x + 0.95, y, z + 0.58, SALT);
+}
+
+/** A stoppered vial of holy water standing on the floor. */
+export function waterVial(b: MeshBuilder): void {
+  b.box(-0.07, 0, -0.07, 0.07, 0.2, 0.07, LINEN);
+  b.box(-0.03, 0.2, -0.03, 0.03, 0.28, 0.03, BRASS);
+}
+
+/** A tied bag of salt. */
+export function saltBag(b: MeshBuilder): void {
+  b.loft(ngon(0, 0, 0.17, 0.15, 6), 0, ngon(0, 0, 0.1, 0.09, 6), 0.26, LINEN);
+  b.loft(ngon(0, 0, 0.05, 0.05, 6), 0.26, ngon(0, 0, 0.11, 0.1, 6), 0.34, LINEN, SALT);
 }

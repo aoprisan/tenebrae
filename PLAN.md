@@ -61,7 +61,7 @@ CLAUDE.md
 ### Scene
 - Geometry is built in code from a small kit: wall, arch, pillar, stair, door, pew, coffin, altar, shelf, pipe, rail. Merge static geometry per level chunk; instance repeated props.
 - Textures are generated at load as 64×64 layers of one array texture (so a level stays one draw call): brick, damp plaster, flagstone, wallpaper, wood, rust, plus a plain layer for cloth and skin. Value noise plus simple patterns. One texture spans 2 m.
-- The camera never turns, so walls that would stand between it and the floor (those with floor on their far side) are cut away entirely, and only the two camera-facing sides of the remaining walls are built. Cut planes are unlit black.
+- The camera never turns, so walls that would stand between it and the floor (those with floor on their far side) are cut away entirely, and only the two camera-facing sides of the remaining walls are built. Cut planes are unlit black. A wall is cut if floor lies within the three tiles behind it that its height would cover on screen.
 - Actors are low-poly robed or coated figures, under 200 triangles, with code-driven animation (walk bob, lunge, stagger, kneel). Silhouette matters; detail does not.
 
 ### Light
@@ -93,7 +93,7 @@ CLAUDE.md
 | astral violet | `#6b4fa3` | second sight mid |
 | astral pale | `#b9c4ff` | spirits, hidden marks |
 
-Second sight swaps the lookup texture to the astral rows, adds a slow UV distortion, and shows geometry flagged `astral`.
+Second sight swaps the lookup texture to the astral rows, adds a slow UV distortion, and shows geometry flagged `astral`. The astral lookup places every colour by brightness alone on the ramp coal, indigo, violet, pale, so nothing keeps its mortal hue. The swap spreads pixel by pixel over a third of a second as the sight opens. Possessed hosts show pale in second sight whether or not the lantern reaches them.
 
 ### UI
 - Typewriter face for case files, a condensed sans for headings, both from system font stacks or a single small open-licence webfont.
@@ -125,6 +125,7 @@ All synthesised with WebAudio; no sample files.
 | Revolver | ranged; harms humans only | six rounds, rare ammunition |
 
 ### Controls
+- The eye slot opens and closes second sight. The salt slot puts the bag in hand; drag on the floor to pour.
 - Tap the floor to walk. Tap an enemy to close on it and strike once: one tap, one swing, so that restraint is possible. Tap a kneeling host to exorcise it.
 - Holy water: tap the slot to take a vial in hand, then tap where it should land. The bell rings when its slot is tapped.
 - Bodies do not block the player's movement (enemies keep apart from one another). Revisit if fights feel weightless.
@@ -140,6 +141,15 @@ The values live in `src/sim/constants.ts` and `ENEMY_SPECS` in `src/sim/state.ts
 
 ### Second sight
 A toggle. Reveals astral geometry, hidden marks, shades, and which humans are possessed. Drains faith per second and raises a hidden attention value that spawns shades.
+
+As built in M3 (values in `src/sim/constants.ts`):
+- Faith drains 1.5 a second while the sight is open. At 0 it closes and will not open.
+- Attention rises with every tick the sight is open and ebbs at half that rate when it is closed. The first shade rises after 8 s of sight, then one every 6 s, up to four at once, 5 to 9 m from the player.
+- Shades do not leave when the sight closes. They are still there, unseen, and cannot be tapped as targets until it is opened again.
+- **Shade**: slow (slower than the player's walk), 40 health. The blade harms it and makes it recoil; the bell stuns it; holy water destroys it; it cannot enter a salted tile. It costs no faith and does not count towards clearing a room.
+- **Salt**: with the bag in hand, drag across the floor; each tile crossed within reach takes one measure (8 carried). A line is tiles in a row; a circle is the eight tiles round the player.
+- **Hidden doors** are wall to mortal eyes, with their outline drawn in astral light. One opens when the player stands beside it with the sight open. The door and the room behind it are built as solid wall until then; when it opens, the walls in front fall away like any other wall that would hide floor.
+- **Pickups** (holy water, salt) are taken by walking over them.
 
 ### Enemies (first set)
 - **Possessed**: a human host. Fast melee. Killing the host costs faith; staggering then exorcising them restores it.
@@ -196,10 +206,10 @@ Each milestone is one branch and one pull request. Tick the boxes here as part o
 **Done when:** a three-enemy room is tense and can be lost.
 
 ### M3 — Second sight
-- [ ] Toggle, faith drain, attention value.
-- [ ] Astral palette, distortion, astral-only geometry.
-- [ ] Shade enemy, salt lines and circles.
-- [ ] Audio shift.
+- [x] Toggle, faith drain, attention value.
+- [x] Astral palette, distortion, astral-only geometry.
+- [x] Shade enemy, salt lines and circles.
+- [x] Audio shift.
 
 **Done when:** a hidden door can be found only with second sight, and using it too long gets the player killed.
 

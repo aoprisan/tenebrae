@@ -82,9 +82,9 @@ export function buildCultist(): { body: BufferGeometry; triangles: number } {
  * Flat glowing shapes for brief effects, unit radius, lying in the xz plane and visible
  * from above and below. `sweep` < 1 gives an arc centred on +z (the blade's path).
  */
-export function buildRing(tint: readonly [number, number, number], inner: number, sweep = 1): BufferGeometry {
+export function buildRing(tint: readonly [number, number, number], inner: number, sweep = 1, astral = false): BufferGeometry {
   const b = new MeshBuilder();
-  const style: Style = { texture: 'plain', tint, glow: true };
+  const style: Style = { texture: 'plain', tint, glow: true, astral };
   const segments = Math.max(4, Math.round(28 * sweep));
   const start = Math.PI / 2 - Math.PI * sweep;
   for (let i = 0; i < segments; i++) {
@@ -102,4 +102,26 @@ export function buildVial(): BufferGeometry {
   const b = new MeshBuilder();
   b.box(-0.06, -0.08, -0.06, 0.06, 0.08, 0.06, { texture: 'plain', tint: [0.81, 0.78, 0.69], glow: true });
   return b.build();
+}
+
+const SHADE_BODY: Style = { texture: 'plain', tint: [0.42, 0.31, 0.64], astral: true };
+const SHADE_CORE: Style = { texture: 'plain', tint: [0.73, 0.77, 1], astral: true };
+const SHADE_VOID: Style = { texture: 'plain', tint: [0.04, 0.04, 0.05], astral: true };
+
+/**
+ * A shade: a tall figure with no feet and too long in the arm, drawn in light. Every face
+ * is astral, so without second sight there is nothing to draw at all.
+ */
+export function buildShade(): { body: BufferGeometry; triangles: number } {
+  const b = new MeshBuilder();
+  b.loft(ngon(0, 0, 0.06, 0.05, 6), 0.25, ngon(0, 0, 0.22, 0.16, 6), 1.0, SHADE_BODY);
+  b.loft(ngon(0, 0, 0.22, 0.16, 6), 1.0, ngon(0, 0.03, 0.17, 0.12, 6), 1.65, SHADE_BODY, SHADE_BODY);
+  b.loft(ngon(0, 0.05, 0.1, 0.11, 6), 1.65, ngon(0, 0.08, 0.07, 0.08, 6), 2.0, SHADE_CORE, SHADE_CORE);
+  // Where a face should be.
+  b.box(-0.05, 1.74, 0.15, 0.05, 1.9, 0.18, SHADE_VOID);
+  b.box(-0.3, 0.55, 0.0, -0.22, 1.6, 0.08, SHADE_BODY);
+  b.box(0.22, 0.55, 0.0, 0.3, 1.6, 0.08, SHADE_BODY);
+  b.box(-0.3, 0.42, 0.0, -0.22, 0.55, 0.3, SHADE_CORE);
+  b.box(0.22, 0.42, 0.0, 0.3, 0.55, 0.3, SHADE_CORE);
+  return { body: b.build(), triangles: b.triangles };
 }

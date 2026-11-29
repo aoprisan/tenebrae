@@ -16,7 +16,16 @@ export interface Prop {
   d: number;
 }
 
-export type EnemyKind = 'possessed' | 'cultist';
+export type EnemyKind = 'possessed' | 'cultist' | 'shade';
+
+export type PickupKind = 'water' | 'salt';
+
+/** Supplies lying on a floor tile. */
+export interface Pickup {
+  kind: PickupKind;
+  x: number;
+  y: number;
+}
 
 export interface EnemySpawn {
   kind: EnemyKind;
@@ -59,6 +68,13 @@ export interface Level {
   lights: LightSource[];
   spawn: { x: number; y: number };
   enemies: EnemySpawn[];
+  /** Hidden doors: wall to mortal eyes, tile coordinates. */
+  doors: { x: number; y: number }[];
+  /** Per tile: 0, or 1 + the index of the hidden door that leads to it. */
+  secret: Uint8Array;
+  pickups: Pickup[];
+  /** Floor tiles carrying a mark that only second sight shows. */
+  marks: { x: number; y: number }[];
 }
 
 export function inBounds(level: Level, tx: number, ty: number): boolean {
@@ -111,6 +127,10 @@ function runs(rows: readonly string[], ch: string): Run[] {
  *   n  burial niche    S  stair           P  pillar
  *   T  tomb chest      A  altar           c  candle stand (a light)
  *   p  floor, a possessed host            k  floor, a cultist with a knife
+ *   D  hidden door     *  floor, astral mark
+ *   w  floor, holy water                  s  floor, a bag of salt
+ *
+ * Open tiles that can only be reached through a hidden door are secret until it opens.
  *
  * Adjacent n, S, T and A tiles merge into one piece.
  */
@@ -129,6 +149,10 @@ export function parseLevel(name: string, rows: readonly string[]): Level {
     lights: [],
     spawn: { x: 0.5, y: 0.5 },
     enemies: [],
+    doors: [],
+    secret: new Uint8Array(width * height),
+    pickups: [],
+    marks: [],
   };
   let spawned = false;
   for (let y = 0; y < height; y++) {
@@ -156,6 +180,20 @@ export function parseLevel(name: string, rows: readonly string[]): Level {
           break;
         case 'k':
           level.enemies.push({ kind: 'cultist', x: x + 0.5, y: y + 0.5 });
+          break;
+        case 'D':
+          tile = Tile.Wall;
+          solid = opaque = true;
+          level.doors.push({ x, y });
+          break;
+        case '*':
+          level.marks.push({ x, y });
+          break;
+        case 'w':
+          level.pickups.push({ kind: 'water', x: x + 0.5, y: y + 0.5 });
+          break;
+        case 's':
+          level.pickups.push({ kind: 'salt', x: x + 0.5, y: y + 0.5 });
           break;
         case 'n':
           tile = Tile.Niche;
@@ -191,6 +229,29 @@ export function parseLevel(name: string, rows: readonly string[]): Level {
   for (const [ch, kind] of [['T', 'tomb'], ['A', 'altar']] as const) {
     for (const r of runs(rows, ch)) level.props.push({ kind, x: r.x + r.w / 2, y: r.y + r.h / 2, w: r.w, d: r.h });
   }
+
+  // Whatever open floor the spawn cannot reach lies behind a hidden door.
+  // `claim` takes a tile for the region being flooded and says whether it was free to take.
+  const flood = (seed: number, claim: (i: number) => boolean): void => {
+    const queue = [seed];
+    for (let head = 0; head < queue.length; head++) {
+      const i = queue[head] ?? 0;
+      const x = i % width;
+      for (const j of [x > 0 ? i - 1 : -1, x < width - 1 ? i + 1 : -1, i - width, i + width]) {
+        if (j >= 0 && j < width * height && level.solid[j] === 0 && claim(j)) queue.push(j);
+      }
+    }
+  };
+  const known = new Uint8Array(width * height);
+  const take = (grid: Uint8Array, i: number, value: number): boolean => {
+    if (known[i] !== 0 || grid[i] !== 0) return false;
+    grid[i] = value;
+    return true;
+  };
+  const start = Math.floor(level.spawn.y) * width + Math.floor(level.spawn.x);
+  known[start] = 1;
+  flood(start, (i) => take(known, i, 1));
+  level.doors.forEach((door, d) => flood(door.y * width + door.x, (i) => take(level.secret, i, d + 1)));
 
   const floor = (x: number, y: number): boolean => tileAt(level, x, y) === Tile.Floor;
   for (const r of runs(rows, 'n')) {

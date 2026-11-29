@@ -1,6 +1,6 @@
 import { rgb, type PaletteName } from './palette.ts';
 
-/** The rows of the palette used in ordinary sight. The astral rows arrive with M3. */
+/** The rows of the palette used in ordinary sight. */
 export const MORTAL_ROWS: readonly PaletteName[] = [
   'coal',
   'soot',
@@ -12,6 +12,9 @@ export const MORTAL_ROWS: readonly PaletteName[] = [
   'wardGreen',
   'bone',
 ];
+
+/** The rows second sight swaps in, darkest first: coal, then the three astral colours. */
+export const ASTRAL_ROWS: readonly PaletteName[] = ['coal', 'astralIndigo', 'astralViolet', 'astralPale'];
 
 /**
  * Pairs of colours the dither may mix. Each is a short, deliberate step: the lantern ramp
@@ -102,6 +105,42 @@ export function buildDitherLut(rows: readonly PaletteName[]): DitherLut {
         const p = colours[bestI] ?? [0, 0, 0];
         const q = colours[bestJ] ?? [0, 0, 0];
         a.set([p[0], p[1], p[2], Math.round(bestT * 255)], o);
+        b.set([q[0], q[1], q[2], 255], o);
+      }
+    }
+  }
+  return { a, b };
+}
+
+function luma(c: readonly number[]): number {
+  return 0.3 * (c[0] ?? 0) + 0.59 * (c[1] ?? 0) + 0.11 * (c[2] ?? 0);
+}
+
+/**
+ * A lookup that ignores hue: each input colour is placed by its brightness alone on a ramp
+ * of `rows`, which must run from dark to light, and dithers between the two rows either
+ * side of it. Second sight uses this so that everything, whatever its mortal colour, falls
+ * into the astral rows. Same layout as buildDitherLut.
+ */
+export function buildLumaLut(rows: readonly PaletteName[]): DitherLut {
+  const N = LUT_SIZE;
+  const colours = rows.map((name) => rgb(name));
+  const levels = colours.map(luma);
+  const a = new Uint8Array(N * N * N * 4);
+  const b = new Uint8Array(N * N * N * 4);
+  for (let bi = 0; bi < N; bi++) {
+    for (let gi = 0; gi < N; gi++) {
+      for (let ri = 0; ri < N; ri++) {
+        const l = luma([(ri / (N - 1)) * 255, (gi / (N - 1)) * 255, (bi / (N - 1)) * 255]);
+        let k = 0;
+        while (k < levels.length - 2 && l > (levels[k + 1] ?? Infinity)) k++;
+        const lo = levels[k] ?? 0;
+        const hi = levels[k + 1] ?? 255;
+        const t = Math.round(Math.min(1, Math.max(0, (l - lo) / (hi - lo))) * 16) / 16;
+        const o = (gi * N * N + bi * N + ri) * 4;
+        const p = colours[k] ?? [0, 0, 0];
+        const q = colours[k + 1] ?? [0, 0, 0];
+        a.set([p[0], p[1], p[2], Math.round(t * 255)], o);
         b.set([q[0], q[1], q[2], 255], o);
       }
     }

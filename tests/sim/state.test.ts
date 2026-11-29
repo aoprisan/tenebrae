@@ -16,7 +16,7 @@ describe('simulation', () => {
     const state = createState(level, 1);
     expect([state.player.x, state.player.y]).toEqual([level.spawn.x, level.spawn.y]);
     expect(state.player.moving).toBe(false);
-    expect(state.visible[7 * level.width + 2]).toBe(1);
+    expect(state.visible[9 * level.width + 2]).toBe(1);
   });
 
   it('walks at walking pace and stops on the target', () => {
@@ -65,11 +65,11 @@ describe('simulation', () => {
     const level = emptyCrypt();
     const state = createState(level, 1);
     const taps = [
-      [13.5, 2.5],
-      [8, 7.5],
-      [2.5, 12.5],
-      [8, 2],
-      [1.5, 4.5],
+      [13.5, 4.5],
+      [8, 9.5],
+      [2.5, 14.5],
+      [8, 4],
+      [1.5, 6.5],
     ] as const;
     for (const [x, y] of taps) {
       step(state, level, [{ type: 'walkTo', x, y }]);
@@ -84,9 +84,9 @@ describe('simulation', () => {
   it('updates sight as the player moves', () => {
     const level = emptyCrypt();
     const state = createState(level, 1);
-    const tomb = 7 * level.width + 7;
+    const tomb = 9 * level.width + 7;
     expect(state.visible[tomb]).toBe(0);
-    step(state, level, [{ type: 'walkTo', x: 5.5, y: 8.5 }]);
+    step(state, level, [{ type: 'walkTo', x: 5.5, y: 10.5 }]);
     for (let i = 0; i < 3 * TICK_HZ; i++) step(state, level, []);
     expect(state.visible[tomb]).toBe(1);
   });
@@ -94,15 +94,18 @@ describe('simulation', () => {
 
 describe('replay', () => {
   const level = cryptLevel();
-  // A run with walking, fighting, a throw and the bell in it.
+  // A run with walking, the sight, salt, fighting, a throw and the bell in it.
   const log: LoggedCommand[] = [
-    { tick: 3, command: { type: 'walkTo', x: 7.2, y: 5.7 } },
+    { tick: 1, command: { type: 'sight' } },
+    { tick: 2, command: { type: 'salt', x: 3, y: 9 } },
+    { tick: 3, command: { type: 'walkTo', x: 7.2, y: 7.7 } },
     { tick: 60, command: { type: 'bell' } },
-    { tick: 90, command: { type: 'throw', x: 8.5, y: 4.5 } },
+    { tick: 90, command: { type: 'throw', x: 8.5, y: 6.5 } },
     { tick: 120, command: { type: 'engage', target: 0 } },
     { tick: 150, command: { type: 'stop' } },
     { tick: 151, command: { type: 'engage', target: 1 } },
-    { tick: 260, command: { type: 'walkTo', x: 3, y: 7.4 } },
+    { tick: 260, command: { type: 'walkTo', x: 3, y: 9.4 } },
+    { tick: 300, command: { type: 'sight' } },
   ];
 
   it('(seed, command log) gives an identical state hash', () => {
@@ -132,6 +135,6 @@ describe('replay', () => {
 
   it('pins the hash of a known run', () => {
     // If this changes, every recorded run and visual baseline changes with it. Change it on purpose.
-    expect(hashState(replay(level, 1, [], 120))).toBe('b82dc0b3');
+    expect(hashState(replay(level, 1, [], 120))).toBe('e0985d76');
   });
 });

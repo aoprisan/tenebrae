@@ -17,6 +17,12 @@ export function createAudio(seed: number): AudioEngine {
   let ctx: AudioContext | null = null;
   let noise: AudioBuffer | null = null;
   let room: GainNode | null = null;
+  // What second sight changes: the pitch of the bed, the brightness of everything, the
+  // length of the echo, and a swelling pad.
+  const droneVoices: OscillatorNode[] = [];
+  const echoes: GainNode[] = [];
+  let veil: BiquadFilterNode | null = null;
+  let swell: GainNode | null = null;
 
   function build(ac: AudioContext): void {
     const rng = createPrng(seed ^ 0xa0d10);
@@ -27,7 +33,10 @@ export function createAudio(seed: number): AudioEngine {
     const master = ac.createGain();
     master.gain.value = 0.8;
     const limiter = ac.createDynamicsCompressor();
-    master.connect(limiter).connect(ac.destination);
+    veil = ac.createBiquadFilter();
+    veil.type = 'lowpass';
+    veil.frequency.value = 18000;
+    master.connect(veil).connect(limiter).connect(ac.destination);
 
     // Stone-room echo: two feedback delays, darkened on each pass.
     room = ac.createGain();
@@ -45,6 +54,7 @@ export function createAudio(seed: number): AudioEngine {
       fb.gain.value = feedback;
       const wet = ac.createGain();
       wet.gain.value = 0.35;
+      echoes.push(fb);
       room.connect(delay).connect(damp).connect(fb).connect(delay);
       damp.connect(wet).connect(master);
     }
@@ -82,6 +92,7 @@ export function createAudio(seed: number): AudioEngine {
       g.gain.value = level;
       osc.connect(g).connect(droneFilter);
       osc.start();
+      droneVoices.push(osc);
     }
     const unease = ac.createOscillator();
     unease.type = 'triangle';
@@ -91,6 +102,30 @@ export function createAudio(seed: number): AudioEngine {
     lfo(0.043, 0.1, uneaseGain.gain);
     unease.connect(uneaseGain).connect(droneFilter);
     unease.start();
+    droneVoices.push(unease);
+
+    // The reversed feel: a dark pad whose level ramps up and cuts off, over and over, like
+    // a reverb tail played backwards. Silent until the sight opens.
+    const pad = ac.createBufferSource();
+    pad.buffer = noise;
+    pad.loop = true;
+    const padBand = ac.createBiquadFilter();
+    padBand.type = 'bandpass';
+    padBand.frequency.value = 420;
+    padBand.Q.value = 5;
+    const ramp = ac.createGain();
+    ramp.gain.value = 0.5;
+    const saw = ac.createOscillator();
+    saw.type = 'sawtooth';
+    saw.frequency.value = 0.45;
+    const sawDepth = ac.createGain();
+    sawDepth.gain.value = 0.5;
+    saw.connect(sawDepth).connect(ramp.gain);
+    swell = ac.createGain();
+    swell.gain.value = 0;
+    pad.connect(padBand).connect(ramp).connect(swell).connect(master);
+    pad.start();
+    saw.start();
 
     const bed = (filterType: BiquadFilterType, hz: number, level: number): GainNode => {
       const src = ac.createBufferSource();
@@ -173,8 +208,39 @@ export function createAudio(seed: number): AudioEngine {
     }
   }
 
+  /** Second sight (PLAN.md section 6): the bed drops in pitch, the top goes, the tail lengthens. */
+  function setSight(ac: AudioContext, on: boolean): void {
+    const t = ac.currentTime;
+    for (const osc of droneVoices) osc.detune.setTargetAtTime(on ? -700 : 0, t, 0.4);
+    veil?.frequency.setTargetAtTime(on ? 1500 : 18000, t, 0.3);
+    echoes.forEach((fb, i) => fb.gain.setTargetAtTime(on ? 0.72 : i === 0 ? 0.42 : 0.36, t, 0.3));
+    swell?.gain.setTargetAtTime(on ? 0.5 : 0, t, 0.5);
+  }
+
   function voice(ac: AudioContext, e: SimEvent, near: number): void {
     switch (e.type) {
+      case 'sight':
+        setSight(ac, e.on);
+        if (e.on) tone(ac, 'sine', 880, 110, 1.2, 0.2);
+        else tone(ac, 'sine', 110, 440, 0.5, 0.12);
+        break;
+      case 'shadeRise':
+        // Cold, from nowhere in particular: it is not softened by distance.
+        tone(ac, 'sine', 1244, 1175, 2.2, 0.07);
+        tone(ac, 'sine', 1318, 1245, 2.2, 0.07);
+        break;
+      case 'salt':
+        burst(ac, 'highpass', 5000, 3000, 0.12, 0.2);
+        break;
+      case 'doorFound':
+        // Stone that was never there, going.
+        burst(ac, 'lowpass', 300, 80, 1.4, 0.7);
+        tone(ac, 'sine', 65, 49, 1.6, 0.5);
+        break;
+      case 'pickup':
+        tone(ac, 'sine', 1320, 1320, 0.12, 0.12);
+        tone(ac, 'sine', 1760, 1760, 0.2, 0.1, 0.08);
+        break;
       case 'footstep':
         footstep(ac, e.variant, e.who === -1 ? 1 : 0.7 * near);
         break;
